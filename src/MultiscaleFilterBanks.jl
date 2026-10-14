@@ -10,18 +10,16 @@ everything that is neither 2-D nor 3-D specific.
 The package exports nothing; its API is declared `public`.  Load names
 explicitly, e.g. `using MultiscaleFilterBanks: CDF97, upsample_filter`.  The
 downstream packages re-export the filter names, so their users do not need to.
+The [API reference](https://hakkelt.github.io/MultiscaleFilterBanks.jl/stable/api/)
+documents every name below.
 
 - Filters: [`FilterPair`](@ref), [`CDF97`](@ref), [`upsample_filter`](@ref).
-- Nonsubsampled pyramid: [`nsp_atrous_filters`](@ref), [`nsp_responses`](@ref),
-  [`centred_dtft`](@ref).
-- Mask-bank engine: [`MaskBankEngine`](@ref), [`MaskItem`](@ref),
-  [`mask_bank_forward!`](@ref), [`mask_bank_inverse!`](@ref),
-  [`mask_bank_subband`](@ref), [`mask_bank_coarse`](@ref).
-- Threading: [`use_threading`](@ref), [`loop_threaded`](@ref),
-  [`foreach_chunk`](@ref), [`chunked_sum!`](@ref), [`add_partials!`](@ref),
-  [`n_tasks`](@ref), [`with_fftw_threads`](@ref).
-- Element types and boundaries: [`data_eltype`](@ref), [`filter_eltype`](@ref),
-  [`clamp_idx`](@ref).
+- Nonsubsampled pyramid: `nsp_atrous_filters`, `nsp_responses`, `centred_dtft`.
+- Mask-bank engine: `MaskBankEngine`, `MaskItem`, `mask_bank_forward!`,
+  `mask_bank_inverse!`, `mask_bank_subband`, `mask_bank_coarse`.
+- Threading: `use_threading`, `loop_threaded`, `foreach_chunk`, `chunked_sum!`,
+  `add_partials!`, `n_tasks`, `with_fftw_threads`.
+- Element types and boundaries: `data_eltype`, `filter_eltype`, `clamp_idx`.
 """
 module MultiscaleFilterBanks
 

@@ -76,19 +76,25 @@ fast.
 
 ## GPU support
 
-The downstream transforms run on these GPUArrays backends:
+The downstream transforms filter on the DFT grid, so they need a backend whose
+arrays have an FFT:
 
 | Backend | Array type | Devices |
 |---------|------------|---------|
 | [CUDA.jl](https://github.com/JuliaGPU/CUDA.jl) | `CuArray` | NVIDIA GPUs |
 | [AMDGPU.jl](https://github.com/JuliaGPU/AMDGPU.jl) | `ROCArray` | AMD GPUs |
-| [Metal.jl](https://github.com/JuliaGPU/Metal.jl) | `MtlArray` | Apple silicon GPUs |
-| [oneAPI.jl](https://github.com/JuliaGPU/oneAPI.jl) | `oneArray` | Intel GPUs |
-| [OpenCL.jl](https://github.com/JuliaGPU/OpenCL.jl) | `CLArray` | any OpenCL device |
+| [Metal.jl](https://github.com/JuliaGPU/Metal.jl) | `MtlArray` | Apple silicon GPUs (`Float32` only) |
+| [OpenCL.jl](https://github.com/JuliaGPU/OpenCL.jl) | `CLArray` | any OpenCL device, with shared virtual memory (see below) |
 | [JLArrays.jl](https://github.com/JuliaGPU/GPUArrays.jl/tree/master/lib/JLArrays) | `JLArray` | CPU reference backend, for testing |
 
-The test suites run on CUDA, OpenCL and JLArrays. Move a transform's workspace to
-the device with Adapt.jl and pass device arrays, for example with Shearlets.jl:
+OpenCL.jl is supported, but much slower than running on the CPU: it has no
+FFT, so FFTW runs the FFTs on the CPU on `CLArray`s in shared virtual memory
+(OpenCL.jl's default on devices that support it), and only the pointwise stages
+run on the device. Buffer-backed `CLArray`s do not work.
+
+The test suites run on CUDA; Contourlets.jl's also runs on JLArrays, and runs
+its pyramids on OpenCL. Move a transform's workspace to the device with Adapt.jl
+and pass device arrays, for example with Shearlets.jl:
 
 ```julia
 using Shearlets, CUDA, Adapt

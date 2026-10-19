@@ -42,9 +42,13 @@ for volumes, it belongs downstream.
   downstream — the engine takes its FFT plans from the caller.
 - **The mask-bank engine (`mask_bank.jl`) is dimension-agnostic.** It knows
   nothing of coefficient containers: downstream packages add `mask_bank_subband` (and,
-  if the lowpass is not a `coarse` field, `mask_bank_coarse`) methods. Its bank paths are
-  broadcast + FFT only and allocate nothing — Contourlets' CUDA graph capture of
-  the NSCT relies on it.
+  if the lowpass is not a `coarse` field, `mask_bank_coarse`; if the subbands are the
+  slices of one array, `mask_bank_storage`) methods. Its bank paths are
+  broadcast + FFT only and allocate nothing on the device, so a transform built on
+  the engine can be captured as a CUDA graph. The chunked analysis (an engine built
+  with a `planner`, for devices) follows the same rule: its stacks and plans are
+  built with the engine. Its synthesis stays per output, because a batched column
+  sum (GEMV) allocates and uploads its scalars on every call.
 - **`@batch` only where `_batch_safe()`.** Polyester's workers are pinned to
   threads 2…nthreads(): from a task of a caller's threaded loop it ran ~100×
   slower than `Threads.@threads`, and a busy second interactive thread stalls it.

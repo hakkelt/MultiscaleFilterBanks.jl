@@ -31,6 +31,22 @@ _n_fft_tasks(::AbstractArray) = 1
 # Items of the `t`-th of `nt` contiguous, balanced chunks of `1:n`.
 _chunk(n::Int, nt::Int, t::Int) = (div((t - 1) * n, nt) + 1):div(t * n, nt)
 
+# `1:n` in chunks of at most `k` items, of near-equal lengths.
+function _even_chunks(n::Int, k::Int)
+    nc = cld(n, clamp(k, 1, n))
+    return [_chunk(n, nc, q) for q in 1:nc]
+end
+
+# The leading `l` slices of a stack, along its last axis.
+_leading(A::AbstractArray, l::Int) = selectdim(A, ndims(A), 1:l)
+
+# A device transform batched over a stack of outputs holds at most this many
+# spectrum samples per stack by default.  (On an A100, at 256² one chunk of all 61
+# of Shearlets' band-limited subbands is 9–13× faster than one subband at a time,
+# at 512² and 64³ chunks of about 16 are 3–4× faster and at 1024² and 96³ chunks
+# of 3–4 1.3–1.6×; larger chunks gain little and cost memory.)
+const _BATCH_SAMPLES = 2^21
+
 """
     n_tasks(X::AbstractArray, n::Int) -> Int
 

@@ -40,6 +40,7 @@ mask_bank_forward!
 mask_bank_inverse!
 mask_bank_subband
 mask_bank_coarse
+mask_bank_storage
 ```
 
 ## Threading

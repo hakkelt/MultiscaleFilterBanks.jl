@@ -46,7 +46,9 @@ end
 @compat public FilterPair, CDF97, upsample_filter,
     nsp_atrous_filters, nsp_responses, centred_dtft,
     MaskBankEngine, MaskItem, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband, mask_bank_coarse, mask_bank_storage,
+    is_last_axis_slice,
     use_threading, loop_threaded, foreach_chunk, chunked_sum!, add_partials!, n_tasks, with_fftw_threads,
+    even_chunks, leading_slices, DEFAULT_CHUNK_SAMPLES,
     data_eltype, filter_eltype, clamp_idx
 
 end # module

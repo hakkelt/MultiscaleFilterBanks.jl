@@ -31,21 +31,58 @@ _n_fft_tasks(::AbstractArray) = 1
 # Items of the `t`-th of `nt` contiguous, balanced chunks of `1:n`.
 _chunk(n::Int, nt::Int, t::Int) = (div((t - 1) * n, nt) + 1):div(t * n, nt)
 
-# `1:n` in chunks of at most `k` items, of near-equal lengths.
-function _even_chunks(n::Int, k::Int)
+"""
+    even_chunks(n::Integer, k::Integer) -> Vector{UnitRange{Int}}
+
+Split `1:n` into the fewest contiguous ranges of at most `k` items each, with
+lengths that differ by at most one; empty when `n == 0`.  `k` is clamped to
+`1:n`.
+
+Batched FFT paths use this to cut a stack of `n` outputs into chunks whose
+largest member sets the size of the batched plan.
+
+```jldoctest
+julia> using MultiscaleFilterBanks: even_chunks
+
+julia> even_chunks(10, 4)
+3-element Vector{UnitRange{Int64}}:
+ 1:3
+ 4:6
+ 7:10
+```
+"""
+function even_chunks(n::Integer, k::Integer)
+    n, k = Int(n), Int(k)
+    n == 0 && return UnitRange{Int}[]
     nc = cld(n, clamp(k, 1, n))
     return [_chunk(n, nc, q) for q in 1:nc]
 end
 
-# The leading `l` slices of a stack, along its last axis.
-_leading(A::AbstractArray, l::Int) = selectdim(A, ndims(A), 1:l)
+"""
+    leading_slices(A::AbstractArray, l::Integer)
 
-# A device transform batched over a stack of outputs holds at most this many
-# spectrum samples per stack by default.  (On an A100, at 256² one chunk of all 61
-# of Shearlets' band-limited subbands is 9–13× faster than one subband at a time,
-# at 512² and 64³ chunks of about 16 are 3–4× faster and at 1024² and 96³ chunks
-# of 3–4 1.3–1.6×; larger chunks gain little and cost memory.)
-const _BATCH_SAMPLES = 2^21
+A view of the first `l` slices of `A` along its last axis.  Batched FFT plans
+made for a chunk of `l` outputs run on this view of a stack sized for the
+largest chunk.
+"""
+function leading_slices(A::AbstractArray, l::Integer)
+    ax = axes(A, ndims(A))
+    return selectdim(A, ndims(A), first(ax):(first(ax) + Int(l) - 1))
+end
+
+# Measured on an A100: at 256² one chunk of all 61 of Shearlets' band-limited
+# subbands is 9–13× faster than one subband at a time, at 512² and 64³ chunks of
+# about 16 are 3–4× faster, and at 1024² and 96³ chunks of 3–4 are 1.3–1.6×
+# faster; larger chunks gain little and cost memory.
+"""
+    DEFAULT_CHUNK_SAMPLES
+
+The default number of spectrum samples a device transform batched over a stack
+of outputs holds per stack: the `chunk_samples` default of
+[`MaskBankEngine`](@ref).  Downstream engines with their own batching divide it
+by the samples per output to pick a chunk length.
+"""
+const DEFAULT_CHUNK_SAMPLES = 2^21
 
 """
     n_tasks(X::AbstractArray, n::Int) -> Int

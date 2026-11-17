@@ -38,7 +38,7 @@ for volumes, it belongs downstream.
 - **Dependencies only where the downstream packages need them.** Adding a dep
   here adds it to all of them. `Polyester` (the task runner of `foreach_chunk`),
   `NestedThreading` (`with_fftw_threads`) and `FastBroadcast` (the engine's
-  same-size products) qualify; `LoopVectorization` and `FFTW` deliberately stay
+  same-size products) qualify; `FFTW` deliberately stays
   downstream — the engine takes its FFT plans from the caller.
 - **The mask-bank engine (`mask_bank.jl`) is dimension-agnostic.** It knows
   nothing of coefficient containers: downstream packages add `mask_bank_subband` (and,

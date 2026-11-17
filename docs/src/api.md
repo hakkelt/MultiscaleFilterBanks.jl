@@ -41,6 +41,7 @@ mask_bank_inverse!
 mask_bank_subband
 mask_bank_coarse
 mask_bank_storage
+is_last_axis_slice
 ```
 
 ## Threading
@@ -53,6 +54,14 @@ chunked_sum!
 add_partials!
 n_tasks
 with_fftw_threads
+```
+
+## Batching over output stacks
+
+```@docs
+even_chunks
+leading_slices
+DEFAULT_CHUNK_SAMPLES
 ```
 
 ## Element types and boundaries

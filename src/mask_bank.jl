@@ -109,7 +109,7 @@ function MaskBankEngine(
         pyramid_ana::Vector{C}, pyramid_syn::Vector{C}, coarse_ana::C, coarse_syn::C,
         banks::Vector{B}, items::Vector{MaskItem{N}}, X::C, pfwd, pinv;
         pbwd = nothing, scale::Real = 1, planner = nothing, output::Union{AbstractArray, Nothing} = nothing,
-        chunk_samples::Int = _BATCH_SAMPLES
+        chunk_samples::Int = DEFAULT_CHUNK_SAMPLES
     ) where {C, B, N}
     issorted(items; by = it -> it.pyramid) ||
         throw(ArgumentError("the items of one pyramid mask must be consecutive"))
@@ -157,8 +157,16 @@ copy per output.  An output the user has replaced by another array is detected
 """
 mask_bank_storage(coeffs) = nothing
 
-# Whether the array `A` is slice `i` of `storage` along its last axis.
-function _is_slice(storage::AbstractArray, A::AbstractArray, i::Int)
+"""
+    is_last_axis_slice(storage::AbstractArray, A::AbstractArray, i::Integer) -> Bool
+
+Whether `A` occupies the memory of the `i`-th slice (counting from 1) of
+`storage` along its last axis: same size as a slice and the same first element
+address.  Both arrays must support `pointer` (dense host or device arrays).
+A batched path uses it to write a chunk of outputs straight into their storage,
+and falls back to a copy when an output has been replaced by another array.
+"""
+function is_last_axis_slice(storage::AbstractArray, A::AbstractArray, i::Integer)
     lead = ntuple(d -> size(storage, d), Val(ndims(storage) - 1))
     return size(A) == lead && pointer(A) == pointer(storage, (i - 1) * prod(lead) + 1)
 end
@@ -167,7 +175,7 @@ end
 function _stored(storage, coeffs, e::MaskBankEngine, items::UnitRange{Int})
     storage === nothing && return nothing
     for i in items
-        _is_slice(storage, mask_bank_subband(coeffs, e.items[i].index), i) || return nothing
+        is_last_axis_slice(storage, mask_bank_subband(coeffs, e.items[i].index), i) || return nothing
     end
     return selectdim(storage, ndims(storage), items)
 end
@@ -322,15 +330,15 @@ function _mask_bank_batch(
         push!(runs, (n:n, sk, col))
     end
     pieces = Tuple{UnitRange{Int}, Int, UnitRange{Int}}[]
-    for (r, sk, c0) in runs, sub in _even_chunks(length(r), kmax)
+    for (r, sk, c0) in runs, sub in even_chunks(length(r), kmax)
         push!(pieces, (r[sub], sk, (c0 - 1) .+ sub))
     end
     lens = sort!(unique!([length(p[1]) for p in pieces]); rev = true)
     k = first(lens)
     B = fill!(similar(X, (size(X)..., k)), zero(eltype(X)))
     R = fill!(similar(output, (size(output)..., k)), zero(eltype(output)))
-    Bl = [_leading(B, l) for l in lens]
-    Rl = [_leading(R, l) for l in lens]
+    Bl = [leading_slices(B, l) for l in lens]
+    Rl = [leading_slices(R, l) for l in lens]
     plans = [planner(b, r) for (b, r) in zip(Bl, Rl)]
     any(isnothing, plans) && return nothing
     _adopt_masks!(banks, stacks, where)

@@ -13,7 +13,7 @@ downstream packages re-export the filter names, so their users do not need to.
 The [API reference](https://hakkelt.github.io/MultiscaleFilterBanks.jl/stable/api/)
 documents every name below.
 
-- Filters: [`FilterPair`](@ref), [`CDF97`](@ref), [`upsample_filter`](@ref).
+- Filters: [`FilterPair`](@ref), [`ReadOnlyTaps`](@ref), [`CDF97`](@ref), [`upsample_filter`](@ref).
 - Nonsubsampled pyramid: `nsp_atrous_filters`, `nsp_responses`, `centred_dtft`.
 - Mask-bank engine: `MaskBankEngine`, `MaskItem`, `mask_bank_forward!`,
   `mask_bank_inverse!`, `mask_bank_subband`, `mask_bank_coarse`, `mask_bank_storage`.
@@ -43,7 +43,7 @@ function __init__()
     return nothing
 end
 
-@compat public FilterPair, CDF97, upsample_filter,
+@compat public FilterPair, ReadOnlyTaps, CDF97, upsample_filter,
     nsp_atrous_filters, nsp_responses, centred_dtft,
     MaskBankEngine, MaskItem, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband, mask_bank_coarse, mask_bank_storage,
     is_last_axis_slice,

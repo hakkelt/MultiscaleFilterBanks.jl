@@ -14,6 +14,12 @@
     end
 end
 
+@testitem "nsp_atrous_filters rejects levels below 1" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: CDF97, nsp_atrous_filters
+    @test_throws "level must be ≥ 1" nsp_atrous_filters(CDF97, 0, Float64)
+    @test_throws ArgumentError nsp_atrous_filters(CDF97, -1, Float32)
+end
+
 @testitem "nsp_atrous_filters precision" tags = [:pyramid] begin
     using MultiscaleFilterBanks: CDF97
     using MultiscaleFilterBanks: nsp_atrous_filters

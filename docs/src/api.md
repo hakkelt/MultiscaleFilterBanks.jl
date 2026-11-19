@@ -15,6 +15,7 @@ MultiscaleFilterBanks
 
 ```@docs
 FilterPair
+ReadOnlyTaps
 CDF97
 upsample_filter
 ```

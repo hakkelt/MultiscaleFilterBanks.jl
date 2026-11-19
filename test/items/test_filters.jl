@@ -20,6 +20,28 @@ end
     @test fp.g == [1.0, 2.0]
 end
 
+@testitem "FilterPair equality and read-only taps" tags = [:filters] begin
+    using MultiscaleFilterBanks: FilterPair, CDF97, ReadOnlyTaps
+    a = FilterPair([0.5, 1.0, 0.5], [0.25, 0.5, 0.25])
+    b = FilterPair([0.5, 1.0, 0.5], [0.25, 0.5, 0.25])
+    @test a == b
+    @test hash(a) == hash(b)
+    @test isequal(a, b)
+    @test a != FilterPair([0.5, 1.0, 0.5], [0.25, 0.5, 0.0])
+    @test FilterPair(Float32[0.5, 1, 0.5], Float32[0.25, 0.5, 0.25]) == a
+    @test length(Set([a, b, CDF97])) == 2
+    # The pair copies its input and cannot be written to.
+    h = [0.5, 1.0, 0.5]
+    c = FilterPair(h, h)
+    h[1] = 0.0
+    @test c.h == [0.5, 1.0, 0.5]
+    @test c.h isa ReadOnlyTaps{Float64}
+    @test_throws "read-only" CDF97.h[1] = 0.0
+    @test_throws ArgumentError c.g[2] = 0.0
+    @test copy(CDF97.h) isa Vector{Float64}
+    @test sum(CDF97.h) ≈ 1.0
+end
+
 @testitem "upsample_filter" tags = [:filters] begin
     using MultiscaleFilterBanks: upsample_filter
     h = [1.0, 2.0, 3.0]

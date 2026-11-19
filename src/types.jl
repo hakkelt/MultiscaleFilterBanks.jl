@@ -22,6 +22,26 @@ The real filter precision for data of element type `Td`: `real(float(Td))`
 filter_eltype(::Type{Td}) where {Td <: Number} = real(float(Td))
 
 """
+    ReadOnlyTaps{T} <: AbstractVector{T}
+
+The filter taps of a [`FilterPair`](@ref): a copy of the vector the pair was
+built from, which cannot be written to, so a pair (and the shared
+[`CDF97`](@ref)) cannot change after it is built.  It is an ordinary
+`AbstractVector` otherwise; `copy` or `collect` gives a mutable `Vector`.
+"""
+struct ReadOnlyTaps{T} <: AbstractVector{T}
+    data::Vector{T}
+    ReadOnlyTaps{T}(v::AbstractVector) where {T} = new{T}(Vector{T}(v))
+end
+
+Base.size(t::ReadOnlyTaps) = size(t.data)
+Base.IndexStyle(::Type{<:ReadOnlyTaps}) = IndexLinear()
+Base.@propagate_inbounds Base.getindex(t::ReadOnlyTaps, i::Int) = t.data[i]
+Base.setindex!(::ReadOnlyTaps, v, i::Int) =
+    throw(ArgumentError("the taps of a FilterPair are read-only; build a new FilterPair instead"))
+Base.copy(t::ReadOnlyTaps) = copy(t.data)
+
+"""
     FilterPair{T}
 
 A 1-D biorthogonal filter pair holding an analysis (`h`) and synthesis (`g`) low-pass
@@ -46,6 +66,10 @@ julia> eltype(fp)
 Float64
 ```
 
+The pair copies the filters into [`ReadOnlyTaps`](@ref) vectors: it cannot be
+changed after it is built, and two pairs are `==` (and hash alike) when their
+taps are equal.
+
 # References
 1. P. J. Burt and E. H. Adelson, "The Laplacian Pyramid as a Compact Image Code",
    *IEEE Transactions on Communications*, 31(4):532–540, 1983.
@@ -59,11 +83,14 @@ Float64
    [doi:10.1109/TIP.2006.877507](https://doi.org/10.1109/TIP.2006.877507)
 """
 struct FilterPair{T <: AbstractFloat}
-    h::Vector{T}   # analysis (low-pass)
-    g::Vector{T}   # synthesis (low-pass)
+    h::ReadOnlyTaps{T}   # analysis (low-pass)
+    g::ReadOnlyTaps{T}   # synthesis (low-pass)
+    FilterPair{T}(h, g) where {T <: AbstractFloat} = new{T}(ReadOnlyTaps{T}(h), ReadOnlyTaps{T}(g))
 end
 
-FilterPair(h::AbstractVector, g::AbstractVector) =
-    FilterPair(promote_type(eltype(h), eltype(g)).(h), promote_type(eltype(h), eltype(g)).(g))
+FilterPair(h::AbstractVector, g::AbstractVector) = FilterPair{float(promote_type(eltype(h), eltype(g)))}(h, g)
 
 Base.eltype(::FilterPair{T}) where {T} = T
+
+Base.:(==)(a::FilterPair, b::FilterPair) = a.h == b.h && a.g == b.g
+Base.hash(fp::FilterPair, h::UInt) = hash(fp.g, hash(fp.h, hash(FilterPair, h)))

@@ -18,9 +18,10 @@ in precision `Tf`: `fp.h` and `fp.g` upsampled by `2^(level - 1)`
 ([`upsample_filter`](@ref)), with the synthesis filter halved to unit DC gain.
 The pyramid does not decimate, so the gain of 2 that compensates the ×2
 upsampling of the decimated Laplacian pyramid must go.  Apply the pair along
-every axis.
+every axis.  `level` must be at least 1.
 """
 function nsp_atrous_filters(fp::FilterPair, level::Int, ::Type{Tf}) where {Tf}
+    level >= 1 || throw(ArgumentError("the pyramid level must be ≥ 1, got $(level)"))
     factor = 2^(level - 1)
     h_up = upsample_filter(fp.h, factor)
     h_j = Tf === eltype(h_up) ? h_up : Tf.(h_up)

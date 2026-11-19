@@ -214,3 +214,100 @@ end
     )
     @test e.batch === nothing
 end
+
+@testitem "Mask-bank engine: flat analysis, grouped synthesis, split complex" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask,
+        mask_bank_forward!, mask_bank_inverse!
+    using FFTW, Random
+
+    struct FlatCoefficients{A}
+        subbands::Vector{A}
+    end
+    MultiscaleFilterBanks.mask_bank_subband(c::FlatCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
+    sparse(M) = (idx = findall(!iszero, vec(M)); SparseMask(size(M), idx, M[idx]))
+
+    # Masks on the rfft grid of real data must be point-symmetric for the
+    # transform to be invertible: take the half spectrum of symmetrised arrays.
+    function symmetric_masks(rng, dims, n)
+        half = (dims[1] ÷ 2 + 1, dims[2:end]...)
+        map(1:n) do _
+            R = rand(rng, dims...) .* (rand(rng, dims...) .< 0.6)
+            S = R .+ [R[CartesianIndex(map((i, d) -> mod(-(i - 1), d) + 1, Tuple(I), dims))] for I in CartesianIndices(R)]
+            S[CartesianIndices(half)]
+        end
+    end
+
+    for dims in ((12, 10), (6, 8, 4))
+        rng = Xoshiro(5)
+        n = 5
+        A = symmetric_masks(rng, dims, n)
+        post = 1 ./ sum(a .^ 2 for a in A)
+        @assert all(isfinite, post)
+        a = randn(rng, dims...)
+        b = randn(rng, dims...)
+        z = complex.(a, b)
+        X = rfft(a)
+        pf, pi = plan_rfft(a), plan_irfft(X, dims[1])
+        kinds = Any[sparse(A[1]), sparse(A[2]), A[3], A[4], A[5]]
+        items = [MaskItem((k,), 1, 1, k) for k in 1:n]
+        build(; kw...) = MaskBankEngine(
+            nothing, nothing, nothing, nothing, [(ana = kinds, syn = kinds)], items, similar(X), pf, pi; post, kw...
+        )
+        real_engine = build()
+        split_engine = build(split_complex = true)
+        cr = FlatCoefficients([zero(a) for _ in 1:n])
+        ci = FlatCoefficients([zero(a) for _ in 1:n])
+        cz = FlatCoefficients([zero(z) for _ in 1:n])
+        for threaded in (false, true)
+            mask_bank_forward!(cr, a, real_engine, threaded)
+            mask_bank_forward!(ci, b, real_engine, threaded)
+            mask_bank_forward!(cz, z, split_engine, threaded)
+            @test cr.subbands[2] ≈ irfft(A[2] .* rfft(a), dims[1])
+            # Exactly real-linear: the channels are the real transforms.
+            @test all(cz.subbands[k] == complex.(cr.subbands[k], ci.subbands[k]) for k in 1:n)
+            y, w = zero(a), zero(z)
+            mask_bank_inverse!(y, cr, real_engine, threaded)
+            mask_bank_inverse!(w, cz, split_engine, threaded)
+            @test y ≈ a
+            @test w ≈ z
+            yb = zero(b)
+            mask_bank_inverse!(yb, ci, real_engine, threaded)
+            @test w == complex.(y, yb)
+        end
+        # No allocations on either path.
+        w = zero(z)
+        @test (@allocated mask_bank_forward!(cz, z, split_engine, false)) == 0
+        @test (@allocated mask_bank_inverse!(w, cz, split_engine, false)) == 0
+        @test (@allocated mask_bank_forward!(cr, a, real_engine, false)) == 0
+
+        # Grouped synthesis: outputs 1–2 and 3–5 share a synthesis mask each,
+        # applied once to the group's sum.
+        S = symmetric_masks(rng, dims, 2)
+        grouped = MaskBankEngine(
+            nothing, S, nothing, nothing, [(ana = kinds, syn = kinds)],
+            [MaskItem((k,), k <= 2 ? 1 : 2, 1, k) for k in 1:n], similar(X), pf, pi
+        )
+        mask_bank_forward!(cr, a, grouped, false)
+        y = zero(a)
+        mask_bank_inverse!(y, cr, grouped, false)
+        F = [rfft(s) for s in cr.subbands]
+        expected = irfft(S[1] .* (A[1] .* F[1] .+ A[2] .* F[2]) .+ S[2] .* sum(A[k] .* F[k] for k in 3:5), dims[1])
+        @test y ≈ expected
+    end
+end
+
+@testitem "Mask-bank engine: item and lowpass checks" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBankEngine
+    using FFTW
+    x = randn(8, 6)
+    X = rfft(x)
+    m = ones(size(X))
+    bank = [(ana = [m, m], syn = [m, m])]
+    build(pa, ps, ca, cs, items) = MaskBankEngine(pa, ps, ca, cs, bank, items, similar(X), plan_rfft(x), plan_irfft(X, 8))
+    @test_throws "consecutive" build([m, m], [m, m], m, m, [MaskItem((1,), 2, 1, 1), MaskItem((2,), 1, 1, 1)])
+    @test_throws "names pyramid mask 3 of 2" build([m, m], [m, m], m, m, [MaskItem((1,), 3, 1, 1)])
+    @test_throws "names bank 2 of 1" build(nothing, nothing, nothing, nothing, [MaskItem((1,), 0, 2, 1)])
+    @test_throws "names channel 3 of bank 1" build(nothing, nothing, nothing, nothing, [MaskItem((1,), 0, 1, 3)])
+    @test_throws "both lowpass masks or neither" build(nothing, nothing, m, nothing, [MaskItem((1,), 0, 1, 1)])
+    @test_throws DimensionMismatch build([m], [m, m], m, m, [MaskItem((1,), 1, 1, 1)])
+end

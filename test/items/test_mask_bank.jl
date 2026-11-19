@@ -338,15 +338,16 @@ end
     using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, mask_bank_forward!, mask_bank_inverse!
     using FFTW, Random
 
-    struct ChunkCoefficients{A, S}
+    struct ChunkCoefficients{A, S, C}
         subbands::Vector{A}
         storage::S
+        coarse::C
     end
     MultiscaleFilterBanks.mask_bank_subband(c::ChunkCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
     MultiscaleFilterBanks.mask_bank_storage(c::ChunkCoefficients) = c.storage
     function coefficients(x, n, stacked)
         S = zeros(eltype(x), size(x)..., n)
-        return ChunkCoefficients([stacked ? view(S, :, :, k) : zero(x) for k in 1:n], stacked ? S : nothing)
+        return ChunkCoefficients([stacked ? view(S, :, :, k) : zero(x) for k in 1:n], stacked ? S : nothing, zero(x))
     end
     sparse(M) = (idx = findall(!iszero, vec(M)); SparseMask(size(M), idx, M[idx]))
 
@@ -386,5 +387,29 @@ end
         mask_bank_inverse!(y1, c1, loop, false)
         mask_bank_inverse!(y2, c2, chunked, false)
         @test y2 ≈ y1
+    end
+    # With pyramid masks (fused and group-buffer chunks), split complex data in
+    # chunks is exactly the two real channels in chunks.
+    PA = [rand(rng, rd...), rand(rng, rd...)]
+    for stacked in (false, true)
+        build(split; kw...) = MaskBankEngine(
+            [MaskBank(copy(masks))], items, similar(X), pf, pi; pyramid = MaskBank(PA, S),
+            lowpass = (rand(Xoshiro(1), rd...), ones(rd)), pbwd = plan_brfft(X, dims[1]), scale = 1 / length(a),
+            split_complex = split, planner, forward_planner = fplanner, chunk_samples = 2 * length(X), kw...
+        )
+        re, sp = build(false; output = a), build(true; output = z)
+        @test sp.batch !== nothing && sp.batch.X2 === nothing
+        @test any(c -> c.fused, sp.batch.chunks) && any(c -> !c.fused, sp.batch.chunks)
+        ca, cb, cz = coefficients(a, 7, stacked), coefficients(b, 7, stacked), coefficients(z, 7, stacked)
+        mask_bank_forward!(ca, a, re, false)
+        mask_bank_forward!(cb, b, re, false)
+        mask_bank_forward!(cz, z, sp, false)
+        @test all(cz.subbands[k] == complex.(ca.subbands[k], cb.subbands[k]) for k in 1:7)
+        @test cz.coarse == complex.(ca.coarse, cb.coarse)
+        ya, yb, w = zero(a), zero(b), zero(z)
+        mask_bank_inverse!(ya, ca, re, false)
+        mask_bank_inverse!(yb, cb, re, false)
+        mask_bank_inverse!(w, cz, sp, false)
+        @test w == complex.(ya, yb)
     end
 end

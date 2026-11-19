@@ -15,7 +15,8 @@ documents every name below.
 
 - Filters: [`FilterPair`](@ref), [`ReadOnlyTaps`](@ref), [`CDF97`](@ref), [`upsample_filter`](@ref).
 - Nonsubsampled pyramid: `nsp_atrous_filters`, `nsp_responses`, `centred_dtft`.
-- Mask-bank engine: `MaskBankEngine`, `MaskItem`, `mask_bank_forward!`,
+- Mask-bank engine: `MaskBankEngine`, `MaskItem`, `SparseMask`, `ProductMask`,
+  `mask_apply!`, `mask_accumulate!`, `mask_scale!`, `mask_bank_forward!`,
   `mask_bank_inverse!`, `mask_bank_subband`, `mask_bank_coarse`, `mask_bank_storage`.
 - Threading: `use_threading`, `loop_threaded`, `foreach_chunk`, `chunked_sum!`,
   `add_partials!`, `n_tasks`, `with_fftw_threads`.
@@ -35,6 +36,7 @@ include("filter_utils.jl")
 include("cdf97.jl")
 include("boundary.jl")
 include("atrous.jl")
+include("masks.jl")
 include("mask_bank.jl")
 
 function __init__()
@@ -45,7 +47,7 @@ end
 
 @compat public FilterPair, ReadOnlyTaps, CDF97, upsample_filter,
     nsp_atrous_filters, nsp_responses, centred_dtft,
-    MaskBankEngine, MaskItem, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband, mask_bank_coarse, mask_bank_storage,
+    MaskBankEngine, MaskItem, SparseMask, ProductMask, mask_apply!, mask_accumulate!, mask_scale!, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband, mask_bank_coarse, mask_bank_storage,
     is_last_axis_slice,
     use_threading, loop_threaded, foreach_chunk, chunked_sum!, add_partials!, n_tasks, with_fftw_threads,
     even_chunks, leading_slices, DEFAULT_CHUNK_SAMPLES,

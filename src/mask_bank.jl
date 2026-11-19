@@ -14,6 +14,11 @@
 # threaded chunks of `threading.jl`.  A chunk that starts inside a group forms
 # that group's bandpass again, so the result does not depend on the chunking.
 #
+# Every mask goes through `mask_apply!` / `mask_accumulate!` (`masks.jl`), so the
+# pyramid, coarse and bank masks may each be dense, sparse or a product.  An
+# optional post-factor multiplies the synthesis sum once before its inverse FFT
+# (the normalisation of a dual frame).
+#
 # The 1/N of the inverse FFT can ride on the bandpass and lowpass products
 # (`pbwd`, `scale`): a normalised inverse plan scales in a pass of its own, which
 # on a device is a kernel per subband.
@@ -57,6 +62,11 @@ real data), in any dimension.
   bandpass `g`; `coarse_ana`, `coarse_syn` those of the lowpass.
 - `banks`: directional banks, anything with `ana` and `syn` vectors of channel
   masks.
+
+Each mask is a dense array the size of `X`, a [`SparseMask`](@ref), a
+[`ProductMask`](@ref), or any mask kind with [`mask_apply!`](@ref) and
+[`mask_accumulate!`](@ref) methods; the constructor checks that every mask fits
+the grid of `X`.
 - `items`: every output as a [`MaskItem`](@ref), with the items of one pyramid
   mask consecutive.
 - `X`: the spectrum buffer; `pfwd` / `pinv`: single-threaded plans from data to
@@ -69,6 +79,10 @@ With `X̂` the input spectrum, output `(g, b, k)` is
 The constructor allocates one FFT buffer per task ([`n_tasks`](@ref)).
 
 Keywords:
+- `post`: a mask (dense or [`ProductMask`](@ref)) multiplying the synthesis sum
+  before its inverse FFT, or `nothing` (the default) for none.  With analysis
+  masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
+  synthesis invert the analysis (the canonical dual frame).
 - `pbwd`, `scale`: an unnormalised inverse plan (`plan_brfft`, `plan_bfft`) and
   its normalisation `1 / N` (`N` the number of data samples); the analysis then
   folds `scale` into its masked products instead of calling `pinv`, which saves
@@ -84,14 +98,15 @@ Keywords:
   the banks once and, where the array type allows, replaces the banks' masks
   with views of the stack, so they take no more memory.  A planner returns
   `nothing` for arrays without batched plans; the engine then runs one output at
-  a time.  Leave `planner` unset for host arrays, where the threaded loop over
-  outputs is faster.
+  a time, as it does when a pyramid or bank analysis mask is not a dense array.
+  Leave `planner` unset for host arrays, where the threaded loop over outputs
+  is faster.
 """
-struct MaskBankEngine{C <: AbstractArray, B, N, P, Q, R, S <: Real, BT}
-    pyramid_ana::Vector{C}      # pyramid masks, input spectrum → bandpass g
-    pyramid_syn::Vector{C}      # and back
-    coarse_ana::C               # input spectrum → lowpass
-    coarse_syn::C
+struct MaskBankEngine{C <: AbstractArray, GA <: AbstractVector, GS <: AbstractVector, KA, KS, B, N, P, Q, R, S <: Real, PO, BT}
+    pyramid_ana::GA             # pyramid masks, input spectrum → bandpass g
+    pyramid_syn::GS             # and back
+    coarse_ana::KA              # input spectrum → lowpass
+    coarse_syn::KS
     banks::Vector{B}            # directional banks (shared between groups where equal)
     items::Vector{MaskItem{N}}  # grouped by pyramid mask
     X::C                        # input spectrum / synthesis accumulator
@@ -102,17 +117,28 @@ struct MaskBankEngine{C <: AbstractArray, B, N, P, Q, R, S <: Real, BT}
     pinv::Q
     pbwd::R                     # the analysis' inverse plan, normalised by `scale`
     scale::S
+    post::PO                    # post-factor of the synthesis sum, or `nothing`
     batch::BT                   # `_MaskBankBatch`: the analysis in chunks, or `nothing`
 end
 
 function MaskBankEngine(
-        pyramid_ana::Vector{C}, pyramid_syn::Vector{C}, coarse_ana::C, coarse_syn::C,
+        pyramid_ana::AbstractVector, pyramid_syn::AbstractVector, coarse_ana, coarse_syn,
         banks::Vector{B}, items::Vector{MaskItem{N}}, X::C, pfwd, pinv;
-        pbwd = nothing, scale::Real = 1, planner = nothing, output::Union{AbstractArray, Nothing} = nothing,
+        post = nothing, pbwd = nothing, scale::Real = 1, planner = nothing, output::Union{AbstractArray, Nothing} = nothing,
         chunk_samples::Int = DEFAULT_CHUNK_SAMPLES
-    ) where {C, B, N}
+    ) where {C <: AbstractArray, B, N}
     issorted(items; by = it -> it.pyramid) ||
         throw(ArgumentError("the items of one pyramid mask must be consecutive"))
+    masks = Any[pyramid_ana..., pyramid_syn..., coarse_ana, coarse_syn]
+    for bank in banks
+        append!(masks, bank.ana)
+        append!(masks, bank.syn)
+    end
+    for M in masks
+        _fits_grid(M, X) || throw(DimensionMismatch("a mask does not fit the grid of size $(size(X)): $(summary(M))"))
+    end
+    post === nothing || (_fits_grid(post, X) && applicable(mask_scale!, X, post)) ||
+        throw(ArgumentError("the post-factor must be a dense array or a ProductMask on the grid of size $(size(X))"))
     planner === nothing || (pbwd !== nothing && output !== nothing) ||
         throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
     s = real(eltype(X))(pbwd === nothing ? 1 : scale)
@@ -122,7 +148,7 @@ function MaskBankEngine(
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
         C[similar(X) for _ in 1:nt], groups, C[similar(X) for _ in 2:nt],
-        pfwd, pinv, something(pbwd, pinv), s, batch
+        pfwd, pinv, something(pbwd, pinv), s, post, batch
     )
 end
 
@@ -199,21 +225,17 @@ function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine, threade
     else
         _mask_bank_forward_batched!(coeffs, e, e.batch)
     end
-    Z, K, s = e.buffers[1], e.coarse_ana, e.scale
-    @.. Z = s * K * X
+    Z = e.buffers[1]
+    mask_apply!(Z, e.coarse_ana, X, e.scale)
     mul!(mask_bank_coarse(coeffs), e.pbwd, Z)
     return coeffs
 end
 
 # Y = scale · (bandpass spectrum of pyramid mask g)
-_bandpass!(Y, e::MaskBankEngine, g::Int) = (P = e.pyramid_ana[g]; X = e.X; s = e.scale; @.. Y = s * P * X)
+_bandpass!(Y, e::MaskBankEngine, g::Int) = mask_apply!(Y, e.pyramid_ana[g], e.X, e.scale)
 
 # The outputs `e.items[range]`, with the task's group buffer Y (the bandpass
 # spectrum, formed when the group changes) and FFT buffer Z.
-#
-# The products are `@..` (FastBroadcast): Base's broadcast checks every axis for
-# a singleton at run time, which keeps these same-size products from vectorising.
-# Device arrays fall back to Base's broadcast.
 function _mask_bank_forward_items!(coeffs, e::MaskBankEngine, range, Y, Z)
     g = 0
     for n in range
@@ -222,8 +244,7 @@ function _mask_bank_forward_items!(coeffs, e::MaskBankEngine, range, Y, Z)
             g = it.pyramid
             _bandpass!(Y, e, g)
         end
-        H = e.banks[it.bank].ana[it.channel]
-        @.. Z = H * Y
+        mask_apply!(Z, e.banks[it.bank].ana[it.channel], Y)
         mul!(mask_bank_subband(coeffs, it.index), e.pbwd, Z)
     end
     return coeffs
@@ -234,8 +255,9 @@ end
 
 Synthesis of the subbands and lowpass of `coeffs` into the dense output `x`, the
 inverse of [`mask_bank_forward!`](@ref) for masks that sum to one.  Threaded like
-the analysis, with one partial sum per task ([`chunked_sum!`](@ref)).  Allocates
-nothing.
+the analysis, with one partial sum per task ([`chunked_sum!`](@ref)), and
+multiplied by the engine's `post` factor, if any, before the inverse FFT.
+Allocates nothing.
 """
 function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threaded::Bool)
     threaded = loop_threaded(threaded)
@@ -244,9 +266,10 @@ function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threade
     chunked_sum!(acc, e.partials, length(e.items), threaded) do a, range, t
         _mask_bank_inverse_items!(a, coeffs, e, range, e.buffers[t], e.groups[t])
     end
-    F, K = e.buffers[1], e.coarse_syn
+    F = e.buffers[1]
     mul!(F, e.pfwd, mask_bank_coarse(coeffs))
-    @.. acc += K * F
+    mask_accumulate!(acc, e.coarse_syn, F)
+    _post!(acc, e.post)
     mul!(x, e.pinv, acc)
     return x
 end
@@ -263,14 +286,16 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, F, Y)
             g = it.pyramid
         end
         mul!(F, e.pfwd, mask_bank_subband(coeffs, it.index))
-        H = e.banks[it.bank].syn[it.channel]
-        @.. Y += H * F
+        mask_accumulate!(Y, e.banks[it.bank].syn[it.channel], F)
     end
     g == 0 || _add_masked!(acc, e.pyramid_syn[g], Y)
     return acc
 end
 
-_add_masked!(acc, P, Y) = @.. acc += P * Y
+_add_masked!(acc, P, Y) = mask_accumulate!(acc, P, Y)
+
+_post!(acc, ::Nothing) = acc
+_post!(acc, post) = mask_scale!(acc, post)
 
 # ── Chunked analysis ──────────────────────────────────────────────────────────
 
@@ -314,6 +339,9 @@ function _mask_bank_batch(
     L = length(X)
     kmax = clamp(chunk_samples ÷ L, 1, length(items))
     kmax < 2 && return nothing
+    # The stacks and the fused bandpass take dense masks only.
+    all(P -> P isa AbstractArray, pyramid_ana) || return nothing
+    all(bank -> all(m -> m isa AbstractArray, bank.ana), banks) || return nothing
     stacks, where = _stack_masks(banks)
     # Chunks: the outputs of one pyramid mask, cut where the next mask is not the
     # next column of the same stack, then into near-equal pieces of at most kmax.

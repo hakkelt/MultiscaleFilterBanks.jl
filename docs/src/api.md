@@ -37,6 +37,11 @@ pointwise products on the DFT grid in any dimension.
 ```@docs
 MaskBankEngine
 MaskItem
+SparseMask
+ProductMask
+mask_apply!
+mask_accumulate!
+mask_scale!
 mask_bank_forward!
 mask_bank_inverse!
 mask_bank_subband

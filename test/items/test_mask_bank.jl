@@ -113,3 +113,104 @@ end
     )
     @test engine.batch === nothing
 end
+
+@testitem "Mask-bank engine: sparse and product masks, post-factor" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask,
+        mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
+    using FFTW, Random
+
+    struct KindCoefficients{A}
+        subbands::Vector{A}
+        coarse::A
+    end
+    MultiscaleFilterBanks.mask_bank_subband(c::KindCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
+    coefficients(x, n) = KindCoefficients([zero(x) for _ in 1:n], zero(x))
+    sparse(M) = (idx = findall(!iszero, vec(M)); SparseMask(size(M), idx, M[idx]))
+
+    for dims in ((12, 10), (6, 8, 5))
+        rng = Xoshiro(11)
+        # Complex data on the full DFT grid: masks need not be point-symmetric.
+        x = complex.(randn(rng, dims...), randn(rng, dims...))
+        X = fft(x)
+        rd = size(X)
+        # Four bank masks: two with half their samples zero, two separable.
+        holes = [rand(rng, rd...) .* (rand(rng, rd...) .< 0.5) for _ in 1:2]
+        u = [rand(rng, rd[1]) .+ 0.5 for _ in 1:2]
+        v = [reshape(rand(rng, prod(rd[2:end])) .+ 0.5, 1, rd[2:end]...) for _ in 1:2]
+        dense = [holes; [u[k] .* v[k] for k in 1:2]]
+        kinds = Any[sparse(holes[1]), sparse(holes[2]), ProductMask(u[1], v[1]), ProductMask(u[2], v[2])]
+        ones_ = ones(rd)
+        items = [MaskItem((k,), 1, 1, k) for k in 1:4]
+        # One pyramid mask of ones and a zero lowpass: the synthesis sum is
+        # Σₖ Aₖ² X, which the post-factor 1 / Σₖ Aₖ² undoes.
+        post = 1 ./ sum(m .^ 2 for m in dense)
+        engine(masks; post = post) = MaskBankEngine(
+            [ones_], [ones_], zeros(rd), zeros(rd), [(ana = masks, syn = masks)], items,
+            similar(X), plan_fft(x), plan_ifft(X); post
+        )
+        ref = engine(dense)
+        mixed = engine(kinds)
+        c_ref, c = coefficients(x, 4), coefficients(x, 4)
+        mask_bank_forward!(c_ref, x, ref, false)
+        for threaded in (false, true)
+            mask_bank_forward!(c, x, mixed, threaded)
+            @test all(c.subbands[k] ≈ c_ref.subbands[k] for k in 1:4)
+            @test c.subbands[1] ≈ ifft(holes[1] .* fft(x))
+            y = zero(x)
+            mask_bank_inverse!(y, c, mixed, threaded)
+            @test y ≈ x
+        end
+        # A product post-factor is applied the same way.
+        y = zero(x)
+        mask_bank_inverse!(y, c, engine(kinds; post = ProductMask(post)), false)
+        @test y ≈ x
+        # No allocations on the sparse and product paths.
+        y = zero(x)
+        mask_bank_forward!(c, x, mixed, false)
+        mask_bank_inverse!(y, c, mixed, false)
+        @test (@allocated mask_bank_forward!(c, x, mixed, false)) == 0
+        @test (@allocated mask_bank_inverse!(y, c, mixed, false)) == 0
+    end
+end
+
+@testitem "Mask kinds: checks" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask, mask_apply!, mask_accumulate!
+    using FFTW
+    @test_throws "must lie in the grid" SparseMask((4, 3), [1, 13], [1.0, 2.0])
+    @test_throws "must be distinct" SparseMask((4, 3), [2, 2], [1.0, 2.0])
+    @test_throws DimensionMismatch SparseMask((4, 3), [1, 2], [1.0])
+    M = SparseMask((4, 3), [2, 7], [0.5, 2.0])
+    X = reshape(complex.(1.0:12.0), 4, 3)
+    Z = fill(1.0im, 4, 3)
+    mask_apply!(Z, M, X, 2)
+    @test Z == [i == 2 ? 2.0 : i == 7 ? 28.0 : 0.0 for i in 1:12] .+ 0im |> v -> reshape(v, 4, 3)
+    mask_accumulate!(Z, M, X)
+    @test Z[7] == 28.0 + 14.0 && Z[1] == 0
+    @test_throws DimensionMismatch mask_apply!(zeros(ComplexF64, 3, 4), M, zeros(ComplexF64, 3, 4))
+    P = ProductMask([1.0, 2.0, 3.0, 4.0], [1.0 0.5 0.0])
+    mask_apply!(Z, P, X)
+    @test Z ≈ [1.0, 2.0, 3.0, 4.0] .* [1.0 0.5 0.0] .* X
+
+    x = randn(8, 6)
+    Xs = rfft(x)
+    rd = size(Xs)
+    one_ = ones(rd)
+    bank(m) = [(ana = [m], syn = [m])]
+    build(m; kw...) = MaskBankEngine(
+        [one_], [one_], zeros(rd), zeros(rd), bank(m), [MaskItem((1,), 1, 1, 1)], similar(Xs),
+        plan_rfft(x), plan_irfft(Xs, 8); kw...
+    )
+    @test_throws "does not fit the grid" build(ones(rd .+ 1))
+    @test_throws "does not fit the grid" build(SparseMask(rd .+ 1, [1], [1.0]))
+    @test_throws "does not fit the grid" build(ProductMask(ones(rd[1] + 1)))
+    @test_throws "post-factor" build(one_; post = SparseMask(rd, [1], [1.0]))
+    # The chunked analysis needs dense bank masks; with a sparse one the engine
+    # runs one output at a time.
+    e = MaskBankEngine(
+        [one_], [one_], zeros(rd), zeros(rd), [(ana = [SparseMask(rd, [1], [1.0]), one_], syn = [one_, one_])],
+        [MaskItem((k,), 1, 1, k) for k in 1:2], similar(Xs), plan_rfft(x), plan_irfft(Xs, 8);
+        pbwd = plan_brfft(Xs, 8), scale = 1 / length(x), output = x, chunk_samples = 4 * length(Xs),
+        planner = (B, R) -> plan_brfft(B, 8, 1:2)
+    )
+    @test e.batch === nothing
+end

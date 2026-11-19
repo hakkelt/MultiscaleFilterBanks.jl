@@ -16,7 +16,7 @@ documents every name below.
 - Filters: [`FilterPair`](@ref), [`ReadOnlyTaps`](@ref), [`CDF97`](@ref), [`upsample_filter`](@ref).
 - Nonsubsampled pyramid: `nsp_atrous_filters`, `nsp_responses`, `centred_dtft`.
 - Mask-bank engine: `MaskBankEngine`, `MaskItem`, `SparseMask`, `ProductMask`,
-  `mask_apply!`, `mask_accumulate!`, `mask_scale!`, `mask_bank_forward!`,
+  `mask_apply!`, `mask_accumulate!`, `mask_scale!`, `tune_mask_bank`, `mask_bank_forward!`,
   `mask_bank_inverse!`, `mask_bank_subband`, `mask_bank_coarse`, `mask_bank_storage`.
 - Threading: `use_threading`, `loop_threaded`, `foreach_chunk`, `chunked_sum!`,
   `add_partials!`, `n_tasks`, `with_fftw_threads`.
@@ -47,7 +47,7 @@ end
 
 @compat public FilterPair, ReadOnlyTaps, CDF97, upsample_filter,
     nsp_atrous_filters, nsp_responses, centred_dtft,
-    MaskBankEngine, MaskItem, SparseMask, ProductMask, mask_apply!, mask_accumulate!, mask_scale!, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband, mask_bank_coarse, mask_bank_storage,
+    MaskBankEngine, MaskItem, SparseMask, ProductMask, mask_apply!, mask_accumulate!, mask_scale!, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband, mask_bank_coarse, mask_bank_storage, tune_mask_bank,
     is_last_axis_slice,
     use_threading, loop_threaded, foreach_chunk, chunked_sum!, add_partials!, n_tasks, with_fftw_threads,
     even_chunks, leading_slices, DEFAULT_CHUNK_SAMPLES,

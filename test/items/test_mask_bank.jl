@@ -106,6 +106,30 @@ end
             @test length(engine.batch.stacks) == 2
         end
     end
+    # The synthesis in the same chunks matches the synthesis one output at a time,
+    # with the outputs read in place or through the stack; a tuned engine too.
+    fplanner(R, B) = plan_rfft(R, 1:2; flags = FFTW.UNALIGNED)
+    for stacked in (false, true)
+        build(; kw...) = MaskBankEngine(
+            ana, syn, ana[2], syn[2], deepcopy([bank1, bank2]), items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
+            pbwd = plan_brfft(X, dims[1]), scale = 1 / N, kw...
+        )
+        loop = build()
+        chunked = build(; planner, forward_planner = fplanner, output = x, chunk_samples = 2 * length(X))
+        @test chunked.batch.smasks !== nothing
+        coeffs = coefficients(x, (3, 4), stacked)
+        mask_bank_forward!(coeffs, x, loop, false)
+        y_loop, y_chunked = similar(x), similar(x)
+        mask_bank_inverse!(y_loop, coeffs, loop, false)
+        mask_bank_inverse!(y_chunked, coeffs, chunked, false)
+        @test y_chunked ≈ y_loop
+        tuned = MultiscaleFilterBanks.tune_mask_bank(chunked, coeffs, x)
+        @test tuned.items == chunked.items
+        mask_bank_forward!(coeffs, x, tuned, false)
+        mask_bank_inverse!(y_chunked, coeffs, tuned, false)
+        @test y_chunked ≈ y_loop
+        @test MultiscaleFilterBanks.tune_mask_bank(loop, coeffs, x) === loop
+    end
     # A planner without batched plans for these arrays leaves the loop over outputs.
     engine = MaskBankEngine(
         ana, syn, ana[2], syn[2], deepcopy([bank1, bank2]), items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);

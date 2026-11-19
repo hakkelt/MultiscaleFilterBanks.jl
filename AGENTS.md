@@ -45,10 +45,12 @@ for volumes, it belongs downstream.
   if the lowpass is not a `coarse` field, `mask_bank_coarse`; if the subbands are the
   slices of one array, `mask_bank_storage`) methods. Its bank paths are
   broadcast + FFT only and allocate nothing on the device, so a transform built on
-  the engine can be captured as a CUDA graph. The chunked analysis (an engine built
-  with a `planner`, for devices) follows the same rule: its stacks and plans are
-  built with the engine. Its synthesis stays per output, because a batched column
-  sum (GEMV) allocates and uploads its scalars on every call.
+  the engine can be captured as a CUDA graph. The chunked paths (an engine built
+  with a `planner`, and a `forward_planner` for the synthesis; for devices)
+  follow the same rule: their stacks and plans are built with the engine. The
+  chunked synthesis sums a chunk's masked spectra in one broadcast
+  (`_masked_column_sum!`), never a matrix-vector product with a vector of ones
+  (GEMV), which allocates a device scalar on every call.
 - **`@batch` only where `_batch_safe()`.** Polyester's workers are pinned to
   threads 2…nthreads(): from a task of a caller's threaded loop it ran ~100×
   slower than `Threads.@threads`, and a busy second interactive thread stalls it.

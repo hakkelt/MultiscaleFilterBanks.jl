@@ -47,6 +47,7 @@ mask_bank_inverse!
 mask_bank_subband
 mask_bank_coarse
 mask_bank_storage
+tune_mask_bank
 is_last_axis_slice
 ```
 

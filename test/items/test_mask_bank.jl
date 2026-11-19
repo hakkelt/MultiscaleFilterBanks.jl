@@ -228,10 +228,10 @@ end
     @test_throws "does not fit the grid" build(SparseMask(rd .+ 1, [1], [1.0]))
     @test_throws "does not fit the grid" build(ProductMask(ones(rd[1] + 1)))
     @test_throws "post-factor" build(one_; post = SparseMask(rd, [1], [1.0]))
-    # The chunked analysis needs dense bank masks; with a sparse one the engine
-    # runs one output at a time.
+    # The chunked analysis needs dense pyramid masks; with a sparse one the
+    # engine runs one output at a time.
     e = MaskBankEngine(
-        [one_], [one_], zeros(rd), zeros(rd), [(ana = [SparseMask(rd, [1], [1.0]), one_], syn = [one_, one_])],
+        [SparseMask(rd, [1], [1.0])], [one_], zeros(rd), zeros(rd), [(ana = [one_, one_], syn = [one_, one_])],
         [MaskItem((k,), 1, 1, k) for k in 1:2], similar(Xs), plan_rfft(x), plan_irfft(Xs, 8);
         pbwd = plan_brfft(Xs, 8), scale = 1 / length(x), output = x, chunk_samples = 4 * length(Xs),
         planner = (B, R) -> plan_brfft(B, 8, 1:2)
@@ -334,4 +334,59 @@ end
     @test_throws "names channel 3 of bank 1" build(nothing, nothing, nothing, nothing, [MaskItem((1,), 0, 1, 3)])
     @test_throws "both lowpass masks or neither" build(nothing, nothing, m, nothing, [MaskItem((1,), 0, 1, 1)])
     @test_throws DimensionMismatch build([m], [m, m], m, m, [MaskItem((1,), 1, 1, 1)])
+end
+
+@testitem "Mask-bank engine: chunked paths with sparse and other masks, split complex" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask, mask_bank_forward!, mask_bank_inverse!
+    using FFTW, Random
+
+    struct ChunkCoefficients{A, S}
+        subbands::Vector{A}
+        storage::S
+    end
+    MultiscaleFilterBanks.mask_bank_subband(c::ChunkCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
+    MultiscaleFilterBanks.mask_bank_storage(c::ChunkCoefficients) = c.storage
+    function coefficients(x, n, stacked)
+        S = zeros(eltype(x), size(x)..., n)
+        return ChunkCoefficients([stacked ? view(S, :, :, k) : zero(x) for k in 1:n], stacked ? S : nothing)
+    end
+    sparse(M) = (idx = findall(!iszero, vec(M)); SparseMask(size(M), idx, M[idx]))
+
+    dims = (12, 10)
+    rng = Xoshiro(9)
+    a, b = randn(rng, dims...), randn(rng, dims...)
+    z = complex.(a, b)
+    X = rfft(a)
+    rd = size(X)
+    holes() = rand(rng, rd...) .* (rand(rng, rd...) .< 0.5)
+    # Outputs 1–3 sparse (overlapping supports), 4–5 dense, 6–7 products, in two
+    # groups with synthesis masks of their own.
+    masks = Any[
+        sparse(holes()), sparse(holes()), sparse(holes()), rand(rng, rd...), rand(rng, rd...),
+        ProductMask(rand(rng, rd[1]), rand(rng, 1, rd[2])), ProductMask(rand(rng, rd[1]), rand(rng, 1, rd[2])),
+    ]
+    S = [rand(rng, rd...), rand(rng, rd...)]
+    items = [MaskItem((k,), k <= 4 ? 1 : 2, 1, k) for k in 1:7]
+    pf, pi = plan_rfft(a), plan_irfft(X, dims[1])
+    planner(B, R) = plan_brfft(B, dims[1], 1:2; flags = FFTW.UNALIGNED)
+    fplanner(R, B) = plan_rfft(R, 1:2; flags = FFTW.UNALIGNED)
+    for split in (false, true), stacked in (false, true)
+        x = split ? z : a
+        build(; kw...) = MaskBankEngine(
+            nothing, S, nothing, nothing, [(ana = copy(masks), syn = copy(masks))], items, similar(X), pf, pi;
+            pbwd = plan_brfft(X, dims[1]), scale = 1 / length(a), split_complex = split, kw...
+        )
+        loop = build()
+        chunked = build(; planner, forward_planner = fplanner, output = x, chunk_samples = 3 * length(X))
+        @test chunked.batch !== nothing
+        @test [c.items for c in chunked.batch.chunks] == [1:3, 4:4, 5:5, 6:7]
+        c1, c2 = coefficients(x, 7, false), coefficients(x, 7, stacked)
+        mask_bank_forward!(c1, x, loop, false)
+        mask_bank_forward!(c2, x, chunked, false)
+        @test all(c2.subbands[k] ≈ c1.subbands[k] for k in 1:7)
+        y1, y2 = zero(x), zero(x)
+        mask_bank_inverse!(y1, c1, loop, false)
+        mask_bank_inverse!(y2, c2, chunked, false)
+        @test y2 ≈ y1
+    end
 end

@@ -92,8 +92,8 @@ Keywords:
   after the other, so the masks live on the half spectrum and the transform is
   exactly real-linear, `T(a + ib) == T(a) + i·T(b)` bit for bit with an engine
   of the same plans.  The engine then holds a real buffer like the data per
-  task, and its outputs and lowpass are complex arrays.  Its analysis is not
-  chunked.
+  task, and its outputs and lowpass are complex arrays.  The chunked paths
+  then plan from stacks of real outputs (`R` below is real).
 - `post`: a mask (dense or [`ProductMask`](@ref)) multiplying the synthesis sum
   before its inverse FFT, or `nothing` (the default) for none.  With analysis
   masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
@@ -108,18 +108,21 @@ Keywords:
   with the chunk's outputs along a trailing axis.  The plan is also applied to
   slices of `mask_bank_storage(coeffs)`, which need not share `R`'s memory
   alignment (with FFTW, plan with `FFTW.UNALIGNED`).  A chunk is at most
-  `chunk_samples` spectrum samples, outputs of one pyramid mask whose bank masks
-  are stacked consecutively.  The engine stacks the distinct analysis masks of
-  the banks once and, where the array type allows, replaces the banks' masks
-  with views of the stack, so they take no more memory.  A planner returns
-  `nothing` for arrays without batched plans; the engine then runs one output at
-  a time, as it does when a pyramid or bank analysis mask is not a dense array.
+  `chunk_samples` spectrum samples, outputs of one pyramid mask whose masks are
+  of one kind: dense masks stacked consecutively (one broadcast per chunk),
+  [`SparseMask`](@ref)s (one gather per chunk), or others (one product per
+  output).  The engine stacks the distinct dense masks of the banks once and,
+  where the array type allows, replaces the banks' masks with views of the
+  stack, so they take no more memory.  A planner returns `nothing` for arrays
+  without batched plans; the engine then runs one output at a time, as it does
+  when a pyramid analysis mask is not a dense array.
 - `forward_planner`: with `planner`, the synthesis in chunks too.
   `forward_planner(R, B)` returns the forward plan `pfwd` would be from a stack
   `R` of outputs to a stack `B` of spectra (also applied to slices of
   `mask_bank_storage(coeffs)`).  The chunk's spectra are masked and summed in
-  one broadcast, which allocates nothing.  It needs dense synthesis masks; the
-  engine stacks them with the analysis masks.  [`tune_mask_bank`](@ref)
+  one broadcast (dense masks), a scatter-add per layer of distinct grid points
+  (sparse masks) or a product per output; none allocates.  The engine stacks
+  dense synthesis masks with the analysis masks.  [`tune_mask_bank`](@ref)
   measures the best chunk length on the device.
   Leave `planner` unset for host arrays, where the threaded loop over outputs
   is faster.
@@ -175,9 +178,9 @@ function MaskBankEngine(
     nt = n_tasks(X, length(items))
     groups = C[similar(X) for _ in 1:nt]
     rbufs = split_complex ? [similar(X, real(eltype(X)), size(pfwd)) for _ in 1:nt] : nothing
-    chunked = planner !== nothing && !split_complex
+    chunked = planner !== nothing
     tuning = chunked ? (planner, forward_planner, output) : nothing
-    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, groups[1], output, planner, forward_planner, chunk_samples) : nothing
+    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, groups[1], output, planner, forward_planner, chunk_samples; split = split_complex) : nothing
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
         C[similar(X) for _ in 1:nt], groups, C[similar(X) for _ in 2:nt],
@@ -308,6 +311,7 @@ Allocates nothing.
 """
 function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine, threaded::Bool)
     threaded = loop_threaded(threaded)
+    e.batch === nothing || e.batch.X2 === nothing || return _mask_bank_forward_split!(coeffs, x, e, e.batch)
     for c in 1:_n_channels(e)
         _spectrum!(e, x, c)
         if e.batch === nothing
@@ -315,7 +319,7 @@ function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine, threade
                 _mask_bank_forward_items!(coeffs, e, range, t, c)
             end
         else
-            _mask_bank_forward_batched!(coeffs, e, e.batch)
+            _mask_bank_forward_batched!(coeffs, e, e.batch, c)
         end
         if e.coarse_ana !== nothing
             Z = e.buffers[1]
@@ -371,7 +375,7 @@ function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threade
     for c in 1:_n_channels(e)
         fill!(acc, zero(eltype(acc)))
         if e.batch !== nothing && e.batch.smasks !== nothing
-            _mask_bank_inverse_batched!(acc, coeffs, e, e.batch)
+            _mask_bank_inverse_batched!(acc, coeffs, e, e.batch, c)
         else
             chunked_sum!(acc, e.partials, length(e.items), threaded) do a, range, t
                 _mask_bank_inverse_items!(a, coeffs, e, range, t, c)
@@ -452,16 +456,19 @@ columns of stacks, the chunks, per chunk length a batched inverse plan (and,
 for the chunked synthesis, a forward plan) with the leading columns of the
 stacks `B` (spectra) and `R` (outputs) it runs on.
 """
-struct _MaskBankBatch{M <: AbstractMatrix, MV <: AbstractMatrix, SV, BL <: AbstractArray, BM <: AbstractMatrix, RL <: AbstractArray, P, F, V <: AbstractVector, PV}
+struct _MaskBankBatch{M <: AbstractMatrix, MV <: AbstractVector, SV, BL <: AbstractArray, BM <: AbstractMatrix, RL <: AbstractArray, P, F, BV <: AbstractVector, X2T, R2T, V <: AbstractVector, PV}
     stacks::Vector{M}
     chunks::Vector{_MaskChunk}
-    masks::Vector{MV}   # per chunk: its analysis masks, columns of a stack
+    masks::MV           # per chunk: its analysis masks (`_chunk_masks`)
     smasks::SV          # per chunk: its synthesis masks, or `nothing` (synthesis not chunked)
     B::Vector{BL}       # per plan: the leading columns of the spectrum stack
     Bm::Vector{BM}      # the same, as (spectrum samples, outputs)
     R::Vector{RL}       # per plan: the leading columns of the output stack
     plans::Vector{P}    # inverse: B → R
     fplans::F           # forward: R → B, or `nothing`
+    Bv::BV              # the whole spectrum stack as a vector
+    X2::X2T             # flat split-complex engines: channel 2's spectrum, and
+    R2::R2T             # a second output stack (leading columns per plan); else `nothing`
     Yv::V               # the group buffer as a vector
     Xv::V               # the input spectrum as a vector
     Pv::PV              # the pyramid masks as vectors, or `nothing`
@@ -472,27 +479,29 @@ _chunk_length(::Nothing) = 1
 
 function _mask_bank_batch(
         banks::Vector, pyramid_ana, items::Vector{<:MaskItem}, X::AbstractArray, Y::AbstractArray,
-        output::AbstractArray, planner, forward_planner, chunk_samples::Int; adopt::Bool = true
+        output::AbstractArray, planner, forward_planner, chunk_samples::Int; adopt::Bool = true, split::Bool = false
     )
     L = length(X)
     kmax = clamp(chunk_samples ÷ L, 1, length(items))
     kmax < 2 && return nothing
-    # The stacks and the fused bandpass take dense masks only.
+    # The fused bandpass takes dense pyramid masks only.
     all(P -> P isa AbstractArray, something(pyramid_ana, ())) || return nothing
-    all(bank -> all(m -> m isa AbstractArray, bank.ana), banks) || return nothing
-    synthesis = forward_planner !== nothing && all(bank -> all(m -> m isa AbstractArray, bank.syn), banks)
-    stacks, where = _stack_masks(banks, synthesis)
-    # Chunks: the outputs of one pyramid mask, cut where the next mask is not the
-    # next column of the same stack (for the synthesis masks too, when the
-    # synthesis is chunked), then into near-equal pieces of at most kmax.
-    place(it) = (where[_ana_mask(banks, it)], synthesis ? where[_syn_mask(banks, it)] : (0, 0))
+    synthesis = forward_planner !== nothing
+    stacks, where = _stack_masks(banks, synthesis, X)
+    # Chunks: the outputs of one pyramid mask whose masks are of one kind (dense,
+    # sparse, other), cut where the next dense mask is not the next column of the
+    # same stack, then into near-equal pieces of at most kmax.
+    kinds(it) = (_chunk_kind(_ana_mask(banks, it)), synthesis ? _chunk_kind(_syn_mask(banks, it)) : :none)
+    place(m) = get(where, m, (0, 0))
     runs = Tuple{UnitRange{Int}, Tuple{Int, Int}, Tuple{Int, Int}}[]    # (items, (stack, first column) of ana, of syn)
     for (n, it) in enumerate(items)
-        a, s = place(it)
+        a = place(_ana_mask(banks, it))
+        s = synthesis ? place(_syn_mask(banks, it)) : (0, 0)
         if !isempty(runs)
             r, ra, rs = runs[end]
-            next(p, q) = p[1] == q[1] && p[2] + length(r) == q[2]
-            if items[last(r)].pyramid == it.pyramid && next(ra, a) && (!synthesis || next(rs, s))
+            next(p, q) = p[1] == q[1] && (p[1] == 0 || p[2] + length(r) == q[2])
+            prev = items[last(r)]
+            if prev.pyramid == it.pyramid && kinds(prev) == kinds(it) && next(ra, a) && next(rs, s)
                 runs[end] = (first(r):n, ra, rs)
                 continue
             end
@@ -506,7 +515,8 @@ function _mask_bank_batch(
     lens = sort!(unique!([length(p[1]) for p in pieces]); rev = true)
     k = first(lens)
     B = fill!(similar(X, (size(X)..., k)), zero(eltype(X)))
-    R = fill!(similar(output, (size(output)..., k)), zero(eltype(output)))
+    To = split ? real(eltype(output)) : eltype(output)
+    R = fill!(similar(output, To, (size(output)..., k)), zero(To))
     Bl = [leading_slices(B, l) for l in lens]
     Rl = [leading_slices(R, l) for l in lens]
     plans = [planner(b, r) for (b, r) in zip(Bl, Rl)]
@@ -519,13 +529,19 @@ function _mask_bank_batch(
     adopt && _adopt_masks!(banks, stacks, where)
     Bm = reshape(B, L, k)
     group(r) = items[first(r)].pyramid
-    # Without pyramid analysis masks every chunk reads the spectrum itself.
-    per_group = [pyramid_ana === nothing ? 1 : count(p -> group(p[1]) == group(r), pieces) for (r, _, _) in pieces]
+    # Without pyramid analysis masks every chunk reads the spectrum itself; a
+    # chunk of other than dense analysis masks reads the group buffer.
+    fused(r) = pyramid_ana === nothing ||
+        (kinds(items[first(r)])[1] === :dense && count(p -> group(p[1]) == group(r), pieces) <= 2)
+    chunk_masks(r, (sk, cols), masks) = _chunk_masks(masks, r, sk == 0 ? nothing : view(stacks[sk], :, cols), L, X)
     return _MaskBankBatch(
-        stacks, [_MaskChunk(r, findfirst(==(length(r)), lens), m <= 2) for ((r, _, _), m) in zip(pieces, per_group)],
-        [view(stacks[ak], :, cols) for (_, (ak, cols), _) in pieces],
-        synthesis ? [view(stacks[sk], :, cols) for (_, _, (sk, cols)) in pieces] : nothing,
-        Bl, [view(Bm, :, 1:l) for l in lens], Rl, plans, fplans, vec(Y), vec(X),
+        stacks, [_MaskChunk(r, findfirst(==(length(r)), lens), fused(r)) for (r, _, _) in pieces],
+        [chunk_masks(r, a, [_ana_mask(banks, items[i]) for i in r]) for (r, a, _) in pieces],
+        synthesis ? [chunk_masks(r, s, [_syn_mask(banks, items[i]) for i in r]) for (r, _, s) in pieces] : nothing,
+        Bl, [view(Bm, :, 1:l) for l in lens], Rl, plans, fplans, vec(B),
+        split && pyramid_ana === nothing ? similar(X) : nothing,
+        split && pyramid_ana === nothing ? [leading_slices(fill!(similar(R), zero(To)), l) for l in lens] : nothing,
+        vec(Y), vec(X),
         pyramid_ana === nothing ? nothing : [vec(P) for P in pyramid_ana]
     )
 end
@@ -533,24 +549,70 @@ end
 _ana_mask(banks::Vector, it::MaskItem) = banks[it.bank].ana[it.channel]
 _syn_mask(banks::Vector, it::MaskItem) = banks[it.bank].syn[it.channel]
 
-# The distinct bank masks (by identity), as the columns of one stack per bank:
-# its analysis masks in channel order, then (`synthesis`) its synthesis masks
-# not stacked already; and where each mask landed.  Banks share mask arrays
-# where their channels are equal (TICT's half trees share the full tree's and
-# the depth-1 tree's), so this is what keeps them shared once stacked.
-function _stack_masks(banks::Vector, synthesis::Bool)
+_chunk_kind(::AbstractArray) = :dense
+_chunk_kind(::SparseMask) = :sparse
+_chunk_kind(_) = :other
+
+# The masks of a chunk, as the chunked paths apply them:
+# - dense masks: their columns of a stack (`stacked`), one broadcast;
+# - `_SparseChunk`: the supports of sparse masks, `pts` on the grid and `src` in
+#   the spectrum stack (offset to the output's column), one gather or scatter.
+#   The entries are sorted into layers of distinct grid points, so the synthesis
+#   scatter-adds a layer per broadcast without collisions; overlapping supports
+#   make only a few layers.
+# - `_MaskRange`: other masks, one product per output.
+struct _SparseChunk{I <: AbstractVector{<:Integer}, V <: AbstractVector}
+    pts::I
+    src::I
+    val::V
+    layers::Vector{UnitRange{Int}}
+end
+
+struct _MaskRange{M <: AbstractVector}
+    masks::M
+end
+
+_chunk_masks(masks::Vector, r, stacked::AbstractMatrix, L::Int, X) = stacked
+
+function _chunk_masks(masks::Vector, r, ::Nothing, L::Int, X)
+    all(m -> m isa SparseMask, masks) || return _MaskRange([m for m in masks])
+    host(a) = a isa Array ? a : Array(a)
+    pts = reduce(vcat, [host(m.idx) for m in masks])
+    src = reduce(vcat, [host(m.idx) .+ (j - 1) * L for (j, m) in enumerate(masks)])
+    val = reduce(vcat, [host(m.val) for m in masks])
+    # An entry's layer: how many entries before it share its grid point.
+    seen = zeros(Int, L)
+    layer = [seen[p] += 1 for p in pts]
+    perm = sortperm(layer)
+    sorted = layer[perm]
+    layers = [searchsortedfirst(sorted, l):searchsortedlast(sorted, l) for l in 1:maximum(sorted; init = 0)]
+    m1 = first(masks)
+    like(a, v) = copyto!(similar(a, eltype(v), length(v)), v)
+    I = eltype(m1.idx)
+    return _SparseChunk(like(m1.idx, I.(pts[perm])), like(m1.idx, I.(src[perm])), like(m1.val, val[perm]), layers)
+end
+
+# The distinct dense bank masks (by identity), as the columns of one stack per
+# bank: its analysis masks in channel order, then (`synthesis`) its synthesis
+# masks not stacked already; and where each mask landed.  Banks share mask
+# arrays where their channels are equal (TICT's half trees share the full tree's
+# and the depth-1 tree's), so this is what keeps them shared once stacked.
+function _stack_masks(banks::Vector, synthesis::Bool, X::AbstractArray)
     where = IdDict{Any, Tuple{Int, Int}}()
-    m0 = first(first(banks).ana)
-    stacks = typeof(similar(m0, (length(m0), 0)))[]
+    dense = [m for bank in banks for masks in (synthesis ? (bank.ana, bank.syn) : (bank.ana,)) for m in masks if m isa AbstractArray]
+    m0 = isempty(dense) ? similar(X, real(eltype(X)), 0) : first(dense)
+    L = length(X)
+    stacks = typeof(similar(m0, (L, 0)))[]
     for bank in banks
         fresh = Any[]
         for masks in (synthesis ? (bank.ana, bank.syn) : (bank.ana,)), m in masks
+            m isa AbstractArray || continue
             get(where, m, nothing) === nothing || continue
             push!(fresh, m)
             where[m] = (length(stacks) + 1, length(fresh))
         end
         isempty(fresh) && continue
-        S = similar(m0, (length(m0), length(fresh)))
+        S = similar(m0, (L, length(fresh)))
         for (j, m) in enumerate(fresh)
             copyto!(view(S, :, j), vec(m))
         end
@@ -573,50 +635,118 @@ function _adopt_masks!(banks::Vector, stacks::Vector, where::IdDict)
     return banks
 end
 
-# The analysis in chunks: per chunk one masked product of its stacked bank
-# masks and one batched FFT into the coefficients, or into `R` and copied out.
-function _mask_bank_forward_batched!(coeffs, e::MaskBankEngine, bt::_MaskBankBatch)
+# The analysis of channel c in chunks: per chunk the masked spectra of its
+# outputs in the leading columns of the stack and one batched FFT into the
+# coefficients, or into `R` and copied out.
+function _mask_bank_forward_batched!(coeffs, e::MaskBankEngine, bt::_MaskBankBatch, c::Int)
     Y = e.groups[1]
     storage = mask_bank_storage(coeffs)
     g = 0
     for (q, ch) in enumerate(bt.chunks)
         it = e.items[first(ch.items)]
+        M = bt.masks[q]
         if bt.Pv === nothing
-            s = e.scale
-            bt.Bm[ch.plan] .= bt.masks[q] .* (s .* bt.Xv)
+            _chunk_apply!(bt, ch, M, bt.Xv, e.X, e.sbox)
         elseif ch.fused
             P, s = bt.Pv[it.pyramid], e.scale
-            bt.Bm[ch.plan] .= bt.masks[q] .* (s .* P .* bt.Xv)
+            bt.Bm[ch.plan] .= M .* (s .* P .* bt.Xv)
         else
             if it.pyramid != g
                 g = it.pyramid
                 _bandpass!(Y, e, g)
             end
-            bt.Bm[ch.plan] .= bt.masks[q] .* bt.Yv
+            _chunk_apply!(bt, ch, M, bt.Yv, Y, nothing)
         end
-        p, Bn = bt.plans[ch.plan], bt.B[ch.plan]
+        p, Bn, Rn = bt.plans[ch.plan], bt.B[ch.plan], bt.R[ch.plan]
         dst = _stored(storage, coeffs, e, ch.items)
-        if dst === nothing
-            Rn = bt.R[ch.plan]
-            mul!(Rn, p, Bn)
-            for (j, i) in enumerate(ch.items)
-                copyto!(mask_bank_subband(coeffs, e.items[i].index), selectdim(Rn, ndims(Rn), j))
-            end
-        else
+        if e.rbufs === nothing && dst !== nothing
             mul!(dst, p, Bn)
+            continue
+        end
+        mul!(Rn, p, Bn)
+        if dst !== nothing
+            _set_channel!(dst, Rn, c)
+        else
+            for (j, i) in enumerate(ch.items)
+                _put!(mask_bank_subband(coeffs, e.items[i].index), selectdim(Rn, ndims(Rn), j), e.rbufs, c)
+            end
         end
     end
     return coeffs
 end
 
-# The synthesis of the outputs in chunks, into acc: per chunk one batched FFT of
+# The analysis of a flat split-complex engine in chunks: the spectra of both
+# channels first, then per chunk both channels' batched FFTs and one pass that
+# writes the complex outputs.
+function _mask_bank_forward_split!(coeffs, x, e::MaskBankEngine, bt::_MaskBankBatch)
+    R = e.rbufs[1]
+    _get_channel!(R, x, 2)
+    mul!(bt.X2, e.pfwd, R)
+    _spectrum!(e, x, 1)
+    storage = mask_bank_storage(coeffs)
+    X2v = vec(bt.X2)
+    for (q, ch) in enumerate(bt.chunks)
+        p, Bn, R1, R2 = bt.plans[ch.plan], bt.B[ch.plan], bt.R[ch.plan], bt.R2[ch.plan]
+        _chunk_apply!(bt, ch, bt.masks[q], bt.Xv, e.X, e.sbox)
+        mul!(R1, p, Bn)
+        _chunk_apply!(bt, ch, bt.masks[q], X2v, bt.X2, e.sbox)
+        mul!(R2, p, Bn)
+        dst = _stored(storage, coeffs, e, ch.items)
+        if dst !== nothing
+            @.. dst = complex(R1, R2)
+        else
+            for (j, i) in enumerate(ch.items)
+                out = mask_bank_subband(coeffs, e.items[i].index)
+                a, b = selectdim(R1, ndims(R1), j), selectdim(R2, ndims(R2), j)
+                @.. out = complex(a, b)
+            end
+        end
+    end
+    if e.coarse_ana !== nothing
+        Z = e.buffers[1]
+        for (c, S) in ((1, e.X), (2, bt.X2))
+            mask_apply!(Z, e.coarse_ana, S, e.scale)
+            _store!(mask_bank_coarse(coeffs), e, 1, c, Z)
+        end
+    end
+    return coeffs
+end
+
+_put!(out, R, ::Nothing, c::Int) = copyto!(out, R)
+_put!(out, R, ::Vector, c::Int) = _set_channel!(out, R, c)
+
+# The leading columns of the spectrum stack = the chunk's masks · the source
+# (scaled by `sbox[]` unless `nothing`), given as a vector and as a grid.
+_chunk_apply!(bt, ch, M::AbstractMatrix, src::AbstractVector, grid, ::Nothing) = (bt.Bm[ch.plan] .= M .* src; nothing)
+_chunk_apply!(bt, ch, M::AbstractMatrix, src::AbstractVector, grid, sbox::Ref) = (s = sbox[]; bt.Bm[ch.plan] .= M .* (s .* src); nothing)
+
+function _chunk_apply!(bt, ch, M::_SparseChunk, src::AbstractVector, grid, sbox)
+    s = sbox === nothing ? true : sbox[]
+    fill!(bt.Bm[ch.plan], zero(eltype(bt.Bv)))
+    # Unchecked: the supports lie in the grid (`SparseMask`) and their offsets
+    # in the stack by construction; a checked indexed view on a device reduces
+    # the index array and reads the result back, a synchronisation per chunk.
+    @inbounds view(bt.Bv, M.src) .= (s .* M.val) .* view(src, M.pts)
+    return nothing
+end
+
+function _chunk_apply!(bt, ch, M::_MaskRange, src::AbstractVector, grid, sbox)
+    B = parent(bt.B[1])
+    for (j, m) in enumerate(M.masks)
+        Z = selectdim(B, ndims(B), j)
+        sbox === nothing ? mask_apply!(Z, m, grid) : mask_apply!(Z, m, grid, sbox[])
+    end
+    return nothing
+end
+
+# The synthesis of channel c in chunks, into acc: per chunk one batched FFT of
 # its outputs (read in place when they are the slices of the container's
-# storage) and one masked column sum into the group buffer, or into acc
-# directly without group synthesis masks.
-function _mask_bank_inverse_batched!(acc, coeffs, e::MaskBankEngine, bt::_MaskBankBatch)
+# storage) and the masked sum of their spectra into the group buffer, or into
+# acc directly without group synthesis masks.
+function _mask_bank_inverse_batched!(acc, coeffs, e::MaskBankEngine, bt::_MaskBankBatch, c::Int)
     Y = e.groups[1]
     storage = mask_bank_storage(coeffs)
-    target = e.pyramid_syn === nothing ? bt.Xv : bt.Yv
+    target, grid = e.pyramid_syn === nothing ? (bt.Xv, e.X) : (bt.Yv, Y)
     g = 0
     for (q, ch) in enumerate(bt.chunks)
         it = e.items[first(ch.items)]
@@ -626,17 +756,44 @@ function _mask_bank_inverse_batched!(acc, coeffs, e::MaskBankEngine, bt::_MaskBa
             g = it.pyramid
         end
         src = _stored(storage, coeffs, e, ch.items)
-        if src === nothing
-            src = bt.R[ch.plan]
-            for (j, i) in enumerate(ch.items)
-                copyto!(selectdim(src, ndims(src), j), mask_bank_subband(coeffs, e.items[i].index))
+        if e.rbufs !== nothing || src === nothing
+            Rn = bt.R[ch.plan]
+            if src !== nothing
+                _get_channel!(Rn, src, c)
+            else
+                for (j, i) in enumerate(ch.items)
+                    _take!(selectdim(Rn, ndims(Rn), j), mask_bank_subband(coeffs, e.items[i].index), e.rbufs, c)
+                end
             end
+            src = Rn
         end
         mul!(bt.B[ch.plan], bt.fplans[ch.plan], src)
-        _masked_column_sum!(target, bt.Bm[ch.plan], bt.smasks[q])
+        _chunk_accumulate!(target, grid, bt, ch, bt.smasks[q])
     end
     g == 0 || _add_masked!(acc, e.pyramid_syn[g], Y)
     return acc
+end
+
+_take!(R, out, ::Nothing, c::Int) = copyto!(R, out)
+_take!(R, out, ::Vector, c::Int) = _get_channel!(R, out, c)
+
+_chunk_accumulate!(a, grid, bt, ch, M::AbstractMatrix) = _masked_column_sum!(a, bt.Bm[ch.plan], M)
+
+function _chunk_accumulate!(a, grid, bt, ch, M::_SparseChunk)
+    # Unchecked, as in `_chunk_apply!`; within a layer the grid points are distinct.
+    for l in M.layers
+        pts, src, val = view(M.pts, l), view(M.src, l), view(M.val, l)
+        @inbounds view(a, pts) .+= val .* view(bt.Bv, src)
+    end
+    return a
+end
+
+function _chunk_accumulate!(a, grid, bt, ch, M::_MaskRange)
+    B = parent(bt.B[1])
+    for (j, m) in enumerate(M.masks)
+        mask_accumulate!(grid, m, selectdim(B, ndims(B), j))
+    end
+    return a
 end
 
 # a .+= Σⱼ M[:, j] .* B[:, j], as one broadcast over the rows: one kernel on a
@@ -688,7 +845,7 @@ function tune_mask_bank(e::MaskBankEngine, coeffs, x::AbstractArray)
     best, tbest = current, _time_round(e, coeffs, x, y)
     build(k, synthesis; adopt) = k < 2 ? nothing : _mask_bank_batch(
             e.banks, e.pyramid_ana, e.items, e.X, e.groups[1], output, planner,
-            synthesis ? forward_planner : nothing, k * L; adopt
+            synthesis ? forward_planner : nothing, k * L; adopt, split = e.rbufs !== nothing
         )
     # Each chunk length with and (when the engine has a forward planner)
     # without the chunked synthesis, which loses to the loop on large grids.

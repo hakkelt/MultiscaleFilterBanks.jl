@@ -1,17 +1,3 @@
-@testitem "use_threading truth table" tags = [:primitives] begin
-    using MultiscaleFilterBanks: use_threading
-    for T in (Float32, Float64, ComplexF32, ComplexF64, Int)
-        @test use_threading(true, T) === true
-        @test use_threading(false, T) === false
-    end
-    # nothing: off for real (SIMD path), on for complex (multi-core path)
-    @test use_threading(nothing, Float32) === false
-    @test use_threading(nothing, Float64) === false
-    @test use_threading(nothing, Int) === false
-    @test use_threading(nothing, ComplexF32) === true
-    @test use_threading(nothing, ComplexF64) === true
-end
-
 @testitem "foreach_chunk / chunked_sum! cover 1:n once" tags = [:primitives] begin
     using MultiscaleFilterBanks: foreach_chunk, chunked_sum!, _chunk, n_tasks
     for n in (1, 5, 17), nt in (1, 2, 3, 4), threaded in (false, true)

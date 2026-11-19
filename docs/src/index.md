@@ -34,10 +34,11 @@ their own.
   ([`nsp_responses`](@ref)).
 - **Mask-bank engine**: [`MaskBankEngine`](@ref) runs a nonsubsampled pyramid
   followed by directional filter banks as pointwise products on the DFT grid, in
-  any dimension and on CPU or GPU arrays.
+  any dimension and on CPU or GPU arrays, with dense, sparse
+  ([`SparseMask`](@ref)) or separable ([`ProductMask`](@ref)) masks.
 - **Threading**: the threaded loop over independent subbands
-  ([`foreach_chunk`](@ref)) and the resolution of the transforms' `threaded`
-  keyword ([`use_threading`](@ref)).
+  ([`foreach_chunk`](@ref)) and the thread budget it shares with
+  NestedThreading.jl ([`loop_threaded`](@ref)).
 - **Utilities**: element-type rules for real filters on real or complex data
   ([`data_eltype`](@ref)) and boundary extension ([`clamp_idx`](@ref)).
 

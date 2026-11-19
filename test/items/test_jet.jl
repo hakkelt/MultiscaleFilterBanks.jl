@@ -31,13 +31,9 @@ end
     using JET
     using MultiscaleFilterBanks
     using MultiscaleFilterBanks: data_eltype, filter_eltype, nsp_atrous_filters, nsp_responses,
-        clamp_idx, foreach_chunk, with_fftw_threads, use_threading
+        clamp_idx, foreach_chunk, with_fftw_threads
 
     x = randn(8, 8)
-    for threaded in (nothing, true, false), T in (Float64, ComplexF32)
-        @test_call target_modules = (MultiscaleFilterBanks,) use_threading(threaded, T)
-        @test_opt target_modules = (MultiscaleFilterBanks,) use_threading(threaded, T)
-    end
     @test_call target_modules = (MultiscaleFilterBanks,) data_eltype(x)
     @test_call target_modules = (MultiscaleFilterBanks,) filter_eltype(ComplexF32)
     @test_opt target_modules = (MultiscaleFilterBanks,) data_eltype(x)

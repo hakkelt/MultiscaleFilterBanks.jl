@@ -1,26 +1,3 @@
-# ── Threading keyword ──────────────────────────────────────────────────────────
-
-"""
-    use_threading(threaded::Union{Bool, Nothing}, T::Type) -> Bool
-
-Resolve a transform's `threaded` keyword for data of element type `T`: `true`
-and `false` are taken as given; `nothing` (let the transform decide) threads
-complex data only, since a vectorised serial loop wins for real data in the
-direct-convolution transforms.  Transforms whose work is dominated by FFTs may
-resolve `nothing` to `true` instead.
-
-```jldoctest
-julia> using MultiscaleFilterBanks: use_threading
-
-julia> use_threading(nothing, Float64), use_threading(nothing, ComplexF64), use_threading(true, Float64)
-(false, true, true)
-```
-"""
-function use_threading end
-
-@inline use_threading(threaded::Bool, ::Type) = threaded
-@inline use_threading(::Nothing, ::Type{T}) where {T} = !(T <: Real)
-
 # ── Task partitioning ───────────────────────────────────────────────────────────
 
 # Tasks a loop over independent FFTs can split into: one per thread on the host,

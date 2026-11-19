@@ -55,7 +55,6 @@ is_last_axis_slice
 ## Threading
 
 ```@docs
-use_threading
 loop_threaded
 foreach_chunk
 chunked_sum!

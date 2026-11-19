@@ -1,5 +1,5 @@
 @testitem "Mask-bank engine: perfect reconstruction on a 3-D grid" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
     using FFTW, Random
 
     # A container of this test's own, wired in through `mask_bank_subband`.
@@ -20,11 +20,13 @@
     coarse_syn = ones(ComplexF64, dims)
     # Each level split by a two-channel bank that sums to one.
     m = complex.([rand(rng) for _ in CartesianIndices(dims)])
-    bank = (ana = [m, 1 .- m], syn = [ones(ComplexF64, dims), ones(ComplexF64, dims)])
+    bank = MaskBank([m, 1 .- m], [ones(ComplexF64, dims), ones(ComplexF64, dims)])
     items = [MaskItem((g, k), g, 1, k) for g in 1:2 for k in 1:2]
     x = complex.(randn(rng, dims...), randn(rng, dims...))
     X = similar(x)
-    engine = MaskBankEngine(ana, syn, coarse_ana, coarse_syn, [bank], items, X, plan_fft(x), plan_ifft(X))
+    engine = MaskBankEngine(
+        [bank], items, X, plan_fft(x), plan_ifft(X); pyramid = MaskBank(ana, syn), lowpass = (coarse_ana, coarse_syn)
+    )
     coeffs = ToyCoefficients([[similar(x) for _ in 1:2] for _ in 1:2], similar(x))
     for threaded in (false, true)
         mask_bank_forward!(coeffs, x, engine, threaded)
@@ -37,7 +39,7 @@
 end
 
 @testitem "Mask-bank engine: folded scale and chunked analysis" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
     using FFTW, Random
 
     # The outputs are the slices of one array, in item order, so the chunks can be
@@ -67,8 +69,8 @@ end
     m = [rand(rng, size(w)...) for _ in 1:3]
     m[3] .= 1 .- m[1] .- m[2]
     m4 = rand(rng, size(w)...)
-    bank1 = (ana = [m[1], m[2], m[3]], syn = [ones(size(w)) for _ in 1:3])
-    bank2 = (ana = [m[1], m[2], m4, m[3]], syn = [ones(size(w)) for _ in 1:4])
+    bank1 = MaskBank([m[1], m[2], m[3]], [ones(size(w)) for _ in 1:3])
+    bank2 = MaskBank([m[1], m[2], m4, m[3]], [ones(size(w)) for _ in 1:4])
     items = [MaskItem((1, k), 1, 1, k) for k in 1:3]
     append!(items, [MaskItem((2, k), 2, 2, k) for k in 1:4])
     x = randn(rng, dims...)
@@ -81,8 +83,8 @@ end
         banks = deepcopy([bank1, bank2])     # one copy keeps the shared masks shared
         kw = chunked ? (; planner, output = x, chunk_samples = 2 * length(X)) : (;)
         engine = MaskBankEngine(
-            ana, syn, ana[2], syn[2], banks, items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
-            pbwd = plan_brfft(X, dims[1]), scale = 1 / N, kw...
+            banks, items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
+            pyramid = MaskBank(ana, syn), lowpass = (ana[2], syn[2]), pbwd = plan_brfft(X, dims[1]), scale = 1 / N, kw...
         )
         @test (engine.batch === nothing) == !chunked
         coeffs = coefficients(x, (3, 4), stacked)
@@ -111,8 +113,8 @@ end
     fplanner(R, B) = plan_rfft(R, 1:2; flags = FFTW.UNALIGNED)
     for stacked in (false, true)
         build(; kw...) = MaskBankEngine(
-            ana, syn, ana[2], syn[2], deepcopy([bank1, bank2]), items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
-            pbwd = plan_brfft(X, dims[1]), scale = 1 / N, kw...
+            deepcopy([bank1, bank2]), items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
+            pyramid = MaskBank(ana, syn), lowpass = (ana[2], syn[2]), pbwd = plan_brfft(X, dims[1]), scale = 1 / N, kw...
         )
         loop = build()
         chunked = build(; planner, forward_planner = fplanner, output = x, chunk_samples = 2 * length(X))
@@ -132,14 +134,14 @@ end
     end
     # A planner without batched plans for these arrays leaves the loop over outputs.
     engine = MaskBankEngine(
-        ana, syn, ana[2], syn[2], deepcopy([bank1, bank2]), items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
-        pbwd = plan_brfft(X, dims[1]), scale = 1 / N, planner = (B, R) -> nothing, output = x, chunk_samples = 2 * length(X)
+        deepcopy([bank1, bank2]), items, similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
+        pyramid = MaskBank(ana, syn), lowpass = (ana[2], syn[2]), pbwd = plan_brfft(X, dims[1]), scale = 1 / N, planner = (B, R) -> nothing, output = x, chunk_samples = 2 * length(X)
     )
     @test engine.batch === nothing
 end
 
 @testitem "Mask-bank engine: sparse and product masks, post-factor" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask,
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask,
         mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
     using FFTW, Random
 
@@ -169,8 +171,8 @@ end
         # Σₖ Aₖ² X, which the post-factor 1 / Σₖ Aₖ² undoes.
         post = 1 ./ sum(m .^ 2 for m in dense)
         engine(masks; post = post) = MaskBankEngine(
-            [ones_], [ones_], zeros(rd), zeros(rd), [(ana = masks, syn = masks)], items,
-            similar(X), plan_fft(x), plan_ifft(X); post
+            [MaskBank(masks)], items, similar(X), plan_fft(x), plan_ifft(X);
+            pyramid = MaskBank([ones_]), lowpass = (zeros(rd), zeros(rd)), post
         )
         ref = engine(dense)
         mixed = engine(kinds)
@@ -198,7 +200,7 @@ end
 end
 
 @testitem "Mask kinds: checks" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask, mask_apply!, mask_accumulate!
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, mask_apply!, mask_accumulate!
     using FFTW
     @test_throws "must lie in the grid" SparseMask((4, 3), [1, 13], [1.0, 2.0])
     @test_throws "must be distinct" SparseMask((4, 3), [2, 2], [1.0, 2.0])
@@ -219,10 +221,9 @@ end
     Xs = rfft(x)
     rd = size(Xs)
     one_ = ones(rd)
-    bank(m) = [(ana = [m], syn = [m])]
     build(m; kw...) = MaskBankEngine(
-        [one_], [one_], zeros(rd), zeros(rd), bank(m), [MaskItem((1,), 1, 1, 1)], similar(Xs),
-        plan_rfft(x), plan_irfft(Xs, 8); kw...
+        [MaskBank([m])], [MaskItem((1,), 1, 1, 1)], similar(Xs), plan_rfft(x), plan_irfft(Xs, 8);
+        pyramid = MaskBank([one_]), lowpass = (zeros(rd), zeros(rd)), kw...
     )
     @test_throws "does not fit the grid" build(ones(rd .+ 1))
     @test_throws "does not fit the grid" build(SparseMask(rd .+ 1, [1], [1.0]))
@@ -231,16 +232,15 @@ end
     # The chunked analysis needs dense pyramid masks; with a sparse one the
     # engine runs one output at a time.
     e = MaskBankEngine(
-        [SparseMask(rd, [1], [1.0])], [one_], zeros(rd), zeros(rd), [(ana = [one_, one_], syn = [one_, one_])],
-        [MaskItem((k,), 1, 1, k) for k in 1:2], similar(Xs), plan_rfft(x), plan_irfft(Xs, 8);
-        pbwd = plan_brfft(Xs, 8), scale = 1 / length(x), output = x, chunk_samples = 4 * length(Xs),
+        [MaskBank([one_, one_])], [MaskItem((k,), 1, 1, k) for k in 1:2], similar(Xs), plan_rfft(x), plan_irfft(Xs, 8);
+        pyramid = MaskBank([SparseMask(rd, [1], [1.0])], [one_]), lowpass = (zeros(rd), zeros(rd)), pbwd = plan_brfft(Xs, 8), scale = 1 / length(x), output = x, chunk_samples = 4 * length(Xs),
         planner = (B, R) -> plan_brfft(B, 8, 1:2)
     )
     @test e.batch === nothing
 end
 
 @testitem "Mask-bank engine: flat analysis, grouped synthesis, split complex" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask,
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask,
         mask_bank_forward!, mask_bank_inverse!
     using FFTW, Random
 
@@ -274,9 +274,7 @@ end
         pf, pi = plan_rfft(a), plan_irfft(X, dims[1])
         kinds = Any[sparse(A[1]), sparse(A[2]), A[3], A[4], A[5]]
         items = [MaskItem((k,), 1, 1, k) for k in 1:n]
-        build(; kw...) = MaskBankEngine(
-            nothing, nothing, nothing, nothing, [(ana = kinds, syn = kinds)], items, similar(X), pf, pi; post, kw...
-        )
+        build(; kw...) = MaskBankEngine([MaskBank(kinds)], items, similar(X), pf, pi; post, kw...)
         real_engine = build()
         split_engine = build(split_complex = true)
         cr = FlatCoefficients([zero(a) for _ in 1:n])
@@ -308,8 +306,7 @@ end
         # applied once to the group's sum.
         S = symmetric_masks(rng, dims, 2)
         grouped = MaskBankEngine(
-            nothing, S, nothing, nothing, [(ana = kinds, syn = kinds)],
-            [MaskItem((k,), k <= 2 ? 1 : 2, 1, k) for k in 1:n], similar(X), pf, pi
+            [MaskBank(kinds)], [MaskItem((k,), k <= 2 ? 1 : 2, 1, k) for k in 1:n], similar(X), pf, pi; groups = S
         )
         mask_bank_forward!(cr, a, grouped, false)
         y = zero(a)
@@ -321,23 +318,24 @@ end
 end
 
 @testitem "Mask-bank engine: item and lowpass checks" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBankEngine
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine
     using FFTW
     x = randn(8, 6)
     X = rfft(x)
     m = ones(size(X))
-    bank = [(ana = [m, m], syn = [m, m])]
-    build(pa, ps, ca, cs, items) = MaskBankEngine(pa, ps, ca, cs, bank, items, similar(X), plan_rfft(x), plan_irfft(X, 8))
-    @test_throws "consecutive" build([m, m], [m, m], m, m, [MaskItem((1,), 2, 1, 1), MaskItem((2,), 1, 1, 1)])
-    @test_throws "names pyramid mask 3 of 2" build([m, m], [m, m], m, m, [MaskItem((1,), 3, 1, 1)])
-    @test_throws "names bank 2 of 1" build(nothing, nothing, nothing, nothing, [MaskItem((1,), 0, 2, 1)])
-    @test_throws "names channel 3 of bank 1" build(nothing, nothing, nothing, nothing, [MaskItem((1,), 0, 1, 3)])
-    @test_throws "both lowpass masks or neither" build(nothing, nothing, m, nothing, [MaskItem((1,), 0, 1, 1)])
-    @test_throws DimensionMismatch build([m], [m, m], m, m, [MaskItem((1,), 1, 1, 1)])
+    build(items; kw...) = MaskBankEngine([MaskBank([m, m])], items, similar(X), plan_rfft(x), plan_irfft(X, 8); kw...)
+    pyramid = MaskBank([m, m])
+    @test_throws "consecutive" build([MaskItem((1,), 2, 1, 1), MaskItem((2,), 1, 1, 1)]; pyramid)
+    @test_throws "names pyramid mask 3 of 2" build([MaskItem((1,), 3, 1, 1)]; pyramid)
+    @test_throws "names bank 2 of 1" build([MaskItem((1,), 0, 2, 1)])
+    @test_throws "names channel 3 of bank 1" build([MaskItem((1,), 0, 1, 3)])
+    @test_throws "not both" build([MaskItem((1,), 1, 1, 1)]; pyramid, groups = [m, m])
+    @test_throws "a synthesis mask per analysis mask" MaskBank([m], [m, m])
+    @test MaskBank([m]).syn === MaskBank([m]).ana || MaskBank([m]).syn == [m]
 end
 
 @testitem "Mask-bank engine: chunked paths with sparse and other masks, split complex" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBankEngine, SparseMask, ProductMask, mask_bank_forward!, mask_bank_inverse!
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, mask_bank_forward!, mask_bank_inverse!
     using FFTW, Random
 
     struct ChunkCoefficients{A, S}
@@ -373,7 +371,7 @@ end
     for split in (false, true), stacked in (false, true)
         x = split ? z : a
         build(; kw...) = MaskBankEngine(
-            nothing, S, nothing, nothing, [(ana = copy(masks), syn = copy(masks))], items, similar(X), pf, pi;
+            [MaskBank(copy(masks))], items, similar(X), pf, pi; groups = S,
             pbwd = plan_brfft(X, dims[1]), scale = 1 / length(a), split_complex = split, kw...
         )
         loop = build()

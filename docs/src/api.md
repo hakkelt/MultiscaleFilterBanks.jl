@@ -36,6 +36,7 @@ pointwise products on the DFT grid in any dimension.
 
 ```@docs
 MaskBankEngine
+MaskBank
 MaskItem
 SparseMask
 ProductMask

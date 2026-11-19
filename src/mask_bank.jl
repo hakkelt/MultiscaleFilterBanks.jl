@@ -54,39 +54,67 @@ struct MaskItem{N}
 end
 
 """
-    MaskBankEngine(pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X, pfwd, pinv)
+    MaskBank(ana, syn = ana)
+
+A nonsubsampled directional bank of a [`MaskBankEngine`](@ref): the analysis
+masks `ana[k]` and synthesis masks `syn[k]` of its channels, as vectors of
+equal length.  Each mask is a dense array on the engine's grid, a
+[`SparseMask`](@ref), a [`ProductMask`](@ref) or any mask kind with
+[`mask_apply!`](@ref) and [`mask_accumulate!`](@ref) methods.  The engine
+keeps the vectors (not copies) and may replace dense masks in them by views of
+its stacks.  Pyramid masks are given as a `MaskBank` too, one channel per
+pyramid bandpass.
+"""
+struct MaskBank{A <: AbstractVector, S <: AbstractVector}
+    ana::A
+    syn::S
+    function MaskBank(ana::AbstractVector, syn::AbstractVector)
+        length(ana) == length(syn) ||
+            throw(DimensionMismatch("a MaskBank needs a synthesis mask per analysis mask: $(length(ana)) and $(length(syn))"))
+        return new{typeof(ana), typeof(syn)}(ana, syn)
+    end
+end
+
+MaskBank(ana::AbstractVector) = MaskBank(ana, ana)
+
+Base.length(b::MaskBank) = length(b.ana)
+
+"""
+    MaskBankEngine(banks, items, X, pfwd, pinv; pyramid, groups, lowpass, kwargs...)
 
 The precomputed masks, FFT plans and buffers of a nonsubsampled pyramid followed by
 nonsubsampled directional banks, all on one DFT grid (the `rfft` half-space for
 real data), in any dimension.
 
-- `pyramid_ana[g]`, `pyramid_syn[g]`: the analysis and synthesis masks of pyramid
-  bandpass `g`; `coarse_ana`, `coarse_syn` those of the lowpass.  Either
-  pyramid vector may be `nothing`: without analysis masks the bank masks
-  apply to the input spectrum itself (each output has one analysis mask), and
-  without synthesis masks every output adds into the synthesis sum directly;
-  with synthesis masks only, the items' `pyramid` numbers are groups whose
-  sums share one synthesis mask.  Both lowpass masks may be `nothing` for an
-  engine without a lowpass, which then never reads `mask_bank_coarse`.
-- `banks`: directional banks, anything with `ana` and `syn` vectors of channel
-  masks.
+- `banks`: the directional banks, a vector of [`MaskBank`](@ref)s.
+- `items`: every output as a [`MaskItem`](@ref), with the items of one pyramid
+  mask (or group) consecutive.
+- `X`: the spectrum buffer; `pfwd` / `pinv`: single-threaded plans from data to
+  spectrum and back.
+- `pyramid`: a [`MaskBank`](@ref) of the analysis and synthesis masks of the
+  pyramid bandpasses, channel `g` for the items whose `pyramid` is `g`; or
+  `nothing` (the default): the bank masks then apply to the input spectrum
+  itself, each output with one analysis mask.
+- `groups`: without `pyramid`, a vector of synthesis masks, one per group of
+  items (their `pyramid` numbers), each applied once to its group's sum; or
+  `nothing` (the default): every output adds into the synthesis sum directly.
+- `lowpass`: the analysis and synthesis masks `(ana, syn)` of the lowpass, or
+  `nothing` (the default) for an engine without a lowpass, which then never
+  reads `mask_bank_coarse`.
 
 Each mask is a dense array the size of `X`, a [`SparseMask`](@ref), a
 [`ProductMask`](@ref), or any mask kind with [`mask_apply!`](@ref) and
 [`mask_accumulate!`](@ref) methods; the constructor checks that every mask fits
-the grid of `X`.
-- `items`: every output as a [`MaskItem`](@ref), with the items of one pyramid
-  mask consecutive.
-- `X`: the spectrum buffer; `pfwd` / `pinv`: single-threaded plans from data to
-  spectrum and back.
+the grid of `X`, and that the items name existing pyramid masks, banks and
+channels.
 
 With `X̂` the input spectrum, output `(g, b, k)` is
-`ifft(banks[b].ana[k] · pyramid_ana[g] · X̂)` and the lowpass is
-`ifft(coarse_ana · X̂)`; the synthesis sums the outputs back with the `syn` masks.
+`ifft(banks[b].ana[k] · pyramid.ana[g] · X̂)` and the lowpass is
+`ifft(lowpass[1] · X̂)`; the synthesis sums the outputs back with the `syn` masks.
 [`mask_bank_forward!`](@ref) and [`mask_bank_inverse!`](@ref) run the engine.
 The constructor allocates one FFT buffer per task ([`n_tasks`](@ref)).
 
-Keywords:
+Other keywords:
 - `split_complex`: `true` for complex data with plans of real data
   (`plan_rfft`, …): the real and imaginary parts run as two real channels, one
   after the other, so the masks live on the half spectrum and the transform is
@@ -132,7 +160,7 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     pyramid_syn::GS             # group synthesis masks, or `nothing`
     coarse_ana::KA              # input spectrum → lowpass, or `nothing`
     coarse_syn::KS
-    banks::Vector{B}            # directional banks (shared between groups where equal)
+    banks::Vector{B}            # `MaskBank`s (shared between groups where equal)
     items::Vector{MaskItem{N}}  # grouped by pyramid mask
     X::C                        # input spectrum / synthesis accumulator
     buffers::Vector{C}          # per task: FFT buffer (consumed by the inverse FFT)
@@ -150,15 +178,19 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
 end
 
 function MaskBankEngine(
-        pyramid_ana::Union{AbstractVector, Nothing}, pyramid_syn::Union{AbstractVector, Nothing}, coarse_ana, coarse_syn,
-        banks::Vector{B}, items::Vector{MaskItem{N}}, X::C, pfwd, pinv;
-        post = nothing, split_complex::Bool = false, pbwd = nothing, scale::Real = 1, planner = nothing,
-        forward_planner = nothing, output::Union{AbstractArray, Nothing} = nothing,
-        chunk_samples::Int = DEFAULT_CHUNK_SAMPLES
-    ) where {C <: AbstractArray, B, N}
+        banks::AbstractVector{<:MaskBank}, items::Vector{MaskItem{N}}, X::C, pfwd, pinv;
+        pyramid::Union{MaskBank, Nothing} = nothing, groups::Union{AbstractVector, Nothing} = nothing,
+        lowpass::Union{Tuple{Any, Any}, Nothing} = nothing, post = nothing, split_complex::Bool = false,
+        pbwd = nothing, scale::Real = 1, planner = nothing, forward_planner = nothing,
+        output::Union{AbstractArray, Nothing} = nothing, chunk_samples::Int = DEFAULT_CHUNK_SAMPLES
+    ) where {C <: AbstractArray, N}
+    pyramid === nothing || groups === nothing ||
+        throw(ArgumentError("give `pyramid` or `groups`, not both: the pyramid's synthesis masks are the groups' masks"))
+    pyramid_ana = pyramid === nothing ? nothing : pyramid.ana
+    pyramid_syn = pyramid === nothing ? groups : pyramid.syn
+    coarse_ana, coarse_syn = something(lowpass, (nothing, nothing))
+    banks = collect(banks)
     _check_items(items, pyramid_ana, pyramid_syn, banks)
-    (coarse_ana === nothing) == (coarse_syn === nothing) ||
-        throw(ArgumentError("give both lowpass masks or neither"))
     masks = Any[]
     pyramid_ana === nothing || append!(masks, pyramid_ana)
     pyramid_syn === nothing || append!(masks, pyramid_syn)
@@ -176,14 +208,14 @@ function MaskBankEngine(
         throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
     s = real(eltype(X))(pbwd === nothing ? 1 : scale)
     nt = n_tasks(X, length(items))
-    groups = C[similar(X) for _ in 1:nt]
+    gbufs = C[similar(X) for _ in 1:nt]
     rbufs = split_complex ? [similar(X, real(eltype(X)), size(pfwd)) for _ in 1:nt] : nothing
     chunked = planner !== nothing
     tuning = chunked ? (planner, forward_planner, output) : nothing
-    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, groups[1], output, planner, forward_planner, chunk_samples; split = split_complex) : nothing
+    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, chunk_samples; split = split_complex) : nothing
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
-        C[similar(X) for _ in 1:nt], groups, C[similar(X) for _ in 2:nt],
+        C[similar(X) for _ in 1:nt], gbufs, C[similar(X) for _ in 2:nt],
         pfwd, pinv, something(pbwd, pinv), s, Ref(s), post, rbufs, tuning, batch
     )
 end

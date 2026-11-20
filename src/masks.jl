@@ -46,6 +46,16 @@ struct ProductMask{F <: Tuple{Vararg{AbstractArray}}}
     factors::F
 end
 
+"""
+    IdentityMask()
+
+The mask that is one everywhere on the grid.  As the synthesis mask of every
+output of a group of a [`MaskBankEngine`](@ref) (`groups`, or `pyramid`
+synthesis masks), it lets the engine sum the group's outputs in space and pay
+one FFT per group instead of one per output.
+"""
+struct IdentityMask end
+
 # The factors are a tuple of statically known length.
 # lint-disable-next-line: Splatting
 ProductMask(factors::AbstractArray...) = ProductMask(factors)
@@ -86,6 +96,10 @@ mask_apply!(Z, M::AbstractArray, X) = (@.. Z = M * X; Z)
 mask_apply!(Z, M::AbstractArray, X, s) = (@.. Z = s * M * X; Z)
 mask_accumulate!(A, M::AbstractArray, F) = (@.. A += M * F; A)
 mask_scale!(A, M::AbstractArray) = (@.. A = M * A; A)
+
+mask_apply!(Z, ::IdentityMask, X) = (@.. Z = X; Z)
+mask_apply!(Z, ::IdentityMask, X, s) = (@.. Z = s * X; Z)
+mask_accumulate!(A, ::IdentityMask, F) = (@.. A += F; A)
 
 # Product masks: Base's broadcast, which expands the singleton axes.
 mask_apply!(Z, M::ProductMask, X) = (Z .= (*).(M.factors...) .* X; Z)

@@ -40,11 +40,14 @@ MaskBank
 MaskItem
 SparseMask
 ProductMask
+IdentityMask
 mask_apply!
 mask_accumulate!
 mask_scale!
 mask_bank_forward!
 mask_bank_inverse!
+mask_bank_stream_forward!
+mask_bank_stream_inverse!
 mask_bank_subband
 mask_bank_coarse
 mask_bank_storage

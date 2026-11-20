@@ -351,6 +351,99 @@ end
     end
 end
 
+@testitem "Mask-bank engine: groups summed in space, two-channel synthesis, streaming" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, IdentityMask,
+        mask_bank_forward!, mask_bank_inverse!, mask_bank_stream_forward!, mask_bank_stream_inverse!
+    using FFTW, Random
+
+    struct LowCoefficients{A}
+        subbands::Vector{A}
+        coarse::A
+    end
+    MultiscaleFilterBanks.mask_bank_subband(c::LowCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
+    sparse(M) = (idx = findall(!iszero, vec(M)); SparseMask(size(M), idx, M[idx]))
+    function symmetric_masks(rng, dims, n)
+        half = (dims[1] ÷ 2 + 1, dims[2:end]...)
+        map(1:n) do _
+            R = rand(rng, dims...) .* (rand(rng, dims...) .< 0.6)
+            S = R .+ [R[CartesianIndex(map((i, d) -> mod(-(i - 1), d) + 1, Tuple(I), dims))] for I in CartesianIndices(R)]
+            S[CartesianIndices(half)]
+        end
+    end
+
+    for dims in ((12, 10), (6, 8, 4)), T in (Float64, Float32)
+        rng = Xoshiro(7)
+        n = 6
+        A = [T.(m) for m in symmetric_masks(rng, dims, n)]
+        S = [T.(m) for m in symmetric_masks(rng, dims, 3)]
+        L = T.(symmetric_masks(rng, dims, 1)[1])
+        a, b = randn(rng, T, dims...), randn(rng, T, dims...)
+        z = complex.(a, b)
+        X = rfft(a)
+        pf, pi = plan_rfft(a), plan_irfft(X, dims[1])
+        ana = Any[sparse(A[1]), A[2], A[3], sparse(A[4]), A[5], A[6]]
+        # Groups 1 and 3 have identity synthesis masks (summed in space), group 2 not.
+        syn = Any[IdentityMask(), IdentityMask(), A[3], A[4], IdentityMask(), IdentityMask()]
+        items = [MaskItem((k,), k <= 2 ? 1 : k <= 4 ? 2 : 3, 1, k) for k in 1:n]
+        build(; kw...) = MaskBankEngine([MaskBank(ana, syn)], items, similar(X), pf, pi; groups = S, lowpass = (L, L), kw...)
+        re, se = build(), build(split_complex = true)
+        @test re.space == [true, false, true] && re.sbufs !== nothing && se.sbufs === nothing
+        coeffs(x) = LowCoefficients([zero(x) for _ in 1:n], zero(x))
+        cr, ci, cz = coeffs(a), coeffs(b), coeffs(z)
+        y, yb, w = zero(a), zero(b), zero(z)
+        for threaded in (false, true)
+            mask_bank_forward!(cr, a, re, threaded)
+            mask_bank_forward!(ci, b, re, threaded)
+            mask_bank_forward!(cz, z, se, threaded)
+            mask_bank_inverse!(y, cr, re, threaded)
+            F = [rfft(s) for s in cr.subbands]
+            expected = irfft(
+                S[1] .* (F[1] .+ F[2]) .+ S[2] .* (A[3] .* F[3] .+ A[4] .* F[4]) .+ S[3] .* (F[5] .+ F[6]) .+
+                    L .* rfft(cr.coarse), dims[1]
+            )
+            @test y ≈ expected rtol = 10 * eps(T)^(3 // 4)
+            # The two-channel synthesis is exactly real-linear.
+            mask_bank_inverse!(yb, ci, re, threaded)
+            mask_bank_inverse!(w, cz, se, threaded)
+            @test w == complex.(y, yb)
+        end
+        @test (@allocated mask_bank_inverse!(y, cr, re, false)) == 0
+        @test (@allocated mask_bank_inverse!(w, cz, se, false)) == 0
+
+        # Streaming: the same outputs, one at a time, in order, the lowpass last.
+        for (e, x, c) in ((re, a, cr), (se, z, cz))
+            mask_bank_forward!(c, x, e, false)
+            seen = Any[]
+            mask_bank_stream_forward!((i, o) -> push!(seen, (i, copy(o))), zero(x), x, e)
+            @test first.(seen) == [[(k,) for k in 1:n]; nothing]
+            @test all(seen[k][2] == c.subbands[k] for k in 1:n) && seen[end][2] == c.coarse
+            calls = Any[]
+            src(i) = (push!(calls, i); i === nothing ? c.coarse : c.subbands[i[1]])
+            u, v = zero(x), zero(x)
+            mask_bank_inverse!(u, c, e, false)
+            @test mask_bank_stream_inverse!(src, v, e) === v
+            @test v == u && calls == [[(k,) for k in 1:n]; nothing]
+            buf, g = zero(x), (i, o) -> nothing
+            mask_bank_stream_forward!(g, buf, x, e)
+            @test (@allocated mask_bank_stream_forward!(g, buf, x, e)) == 0
+        end
+    end
+
+    # Streaming complex data through an engine that runs the channels one after
+    # the other would read every output twice.
+    dims = (8, 8)
+    X = rfft(zeros(dims))
+    P = [ones(size(X))]
+    e = MaskBankEngine(
+        [MaskBank([ones(size(X))])], [MaskItem((1,), 1, 1, 1)], X, plan_rfft(zeros(dims)), plan_irfft(X, 8);
+        pyramid = MaskBank(P), split_complex = true
+    )
+    @test_throws "streaming complex data needs a split-complex engine without pyramid" mask_bank_stream_forward!(
+        (i, o) -> nothing, zeros(ComplexF64, dims), zeros(ComplexF64, dims), e
+    )
+    @test_throws "streaming complex data" mask_bank_stream_inverse!(i -> zeros(ComplexF64, dims), zeros(ComplexF64, dims), e)
+end
+
 @testitem "Mask-bank engine: item and lowpass checks" tags = [:pyramid] begin
     using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine
     using FFTW

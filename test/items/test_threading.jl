@@ -74,6 +74,40 @@ end
     @test loop_threaded(true) == (Threads.nthreads() > 1)
 end
 
+@testitem "foreach_chunk keeps its chunks inside a caller's budget" tags = [:primitives] begin
+    using MultiscaleFilterBanks: foreach_chunk, chunked_sum!, _LOOP_THREADS
+    using NestedThreading
+    nt, n = 8, 1000
+    function sum_terms!(a, range, _)
+        for i in range
+            a .+= sin(i)
+        end
+        return a
+    end
+    acc = zeros(3)
+    chunked_sum!(sum_terms!, acc, [zeros(3) for _ in 2:nt], n, true)
+    budget = zeros(Int, 2)
+    runs = [zeros(Int, nt) for _ in 1:2]
+    tasks = [Set{Task}() for _ in 1:2]
+    sums = [zeros(3) for _ in 1:2]
+    lock = ReentrantLock()
+    @budgeted_threads for b in 1:2
+        budget[b] = _LOOP_THREADS[]
+        foreach_chunk(nt, nt, true) do range, t
+            runs[b][t] += 1
+            @lock lock push!(tasks[b], current_task())
+        end
+        chunked_sum!(sum_terms!, sums[b], [zeros(3) for _ in 2:nt], n, true)
+    end
+    for b in 1:2
+        @test all(==(1), runs[b])
+        @test length(tasks[b]) <= max(1, budget[b])
+        # The same chunks, so the same rounding as without a budget.
+        @test sums[b] == acc
+    end
+    @test with_threads_disabled(() -> chunked_sum!(sum_terms!, zeros(3), [zeros(3) for _ in 2:nt], n, true)) == acc
+end
+
 @testitem "add_partials! host and generic paths" tags = [:primitives] begin
     using MultiscaleFilterBanks: add_partials!
     using Random

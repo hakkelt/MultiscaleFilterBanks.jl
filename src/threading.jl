@@ -78,8 +78,11 @@ The threaded loop over independent work items, such as the FFTs of a filter
 bank's subbands.  Calls `f(range, t)` for each of `nt` contiguous, balanced chunks
 of `1:n` in parallel when `threaded`, otherwise `f(1:n, 1)` once.  Index per-task
 buffers by the chunk number `t`, never by thread id: they then need no locks and
-the tasks may migrate.  An exception thrown by `f` is rethrown after all chunks
-finish.  Call it with `threaded = loop_threaded(...)` (see [`loop_threaded`](@ref)).
+the tasks may migrate.  When the thread budget (a caller's NestedThreading.jl
+scope, or Julia's thread count outside any) is below `nt`, the chunks run on
+that many tasks, each running several of them; the chunks and their numbers
+stay the same, so results do not depend on the budget.  An exception thrown by
+`f` is rethrown after all chunks finish.  Call it with `threaded = loop_threaded(...)` (see [`loop_threaded`](@ref)).
 """
 function foreach_chunk end
 
@@ -97,7 +100,10 @@ function foreach_chunk end
 function foreach_chunk(f::F, n::Int, nt::Int, threaded::Bool) where {F}
     if threaded && nt > 1
         failed = Ref{Any}(nothing)
-        if _batch_safe()
+        b = _LOOP_THREADS[]
+        if b < nt
+            _foreach_chunk_grouped(f, failed, n, nt, b)
+        elseif _batch_safe()
             @batch for t in 1:nt
                 _guarded_chunk(f, failed, n, nt, t)
             end
@@ -142,6 +148,29 @@ loop_threaded(threaded::Bool) = threaded && _LOOP_THREADS[] > 1
 # from Julia 1.12, not a task of a caller's threaded loop) and that pool has one
 # thread, so Polyester's workers (threads 2…nthreads()) are all default threads.
 _batch_safe() = Threads.nthreads(:interactive) == 1 && Threads.threadpool() === :interactive
+
+# The `nt` chunks on `b < nt` tasks, each taking the next chunk not yet taken
+# until none is left, so a task slowed down by others on its thread runs fewer.
+function _foreach_chunk_grouped(f::F, failed::Ref{Any}, n::Int, nt::Int, b::Int) where {F}
+    if b <= 1
+        for t in 1:nt
+            _guarded_chunk(f, failed, n, nt, t)
+        end
+    else
+        next = Threads.Atomic{Int}(1)
+        tasks = [Threads.@spawn(_take_chunks(f, failed, next, n, nt)) for _ in 2:b]
+        _take_chunks(f, failed, next, n, nt)
+        foreach(wait, tasks)
+    end
+    return nothing
+end
+
+function _take_chunks(f::F, failed::Ref{Any}, next::Threads.Atomic{Int}, n::Int, nt::Int) where {F}
+    while (t = Threads.atomic_add!(next, 1)) <= nt
+        _guarded_chunk(f, failed, n, nt, t)
+    end
+    return nothing
+end
 
 # Chunk `t`, recording the first exception in `failed` instead of letting it reach
 # Polyester.  (A function of its own: `@batch` mis-captures a `catch` variable.)

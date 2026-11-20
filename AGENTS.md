@@ -63,9 +63,11 @@ for volumes, it belongs downstream.
   `Tf <: AbstractFloat`; data may be complex (`Td <: Number`). Downstream threads
   the two independently — `Td = data_eltype(x)`, `Tf = filter_eltype(Td) = real(float(Td))`
   — so a complex image is filtered as complex·real, never complex·complex. The
-  transforms built on this are real-linear, so `T(x + i·y) == T(x) + i·T(y)`
-  bit-for-bit; downstream test suites assert that with `== 0.0`. Any change to
-  `data_eltype` / `filter_eltype` breaks that invariant silently.
+  transforms built on this are real-linear. Where complex data runs as two real
+  channels (the engine's `split_complex`; Surfacelets, Shearlets),
+  `T(x + i·y) == T(x) + i·T(y)` holds bit for bit and those test suites assert it
+  with `==`; Contourlets' direct-convolution paths hold it to rounding. Any
+  change to `data_eltype` / `filter_eltype` breaks that invariant silently.
 - **`clamp_idx` takes the boundary mode as `Val{B}`**, never a runtime `Symbol`;
   the callers rely on full specialisation with no per-sample dispatch.
 - **`nsp_atrous_filters` carries the `0.5` synthesis rescale.** The biorthogonal

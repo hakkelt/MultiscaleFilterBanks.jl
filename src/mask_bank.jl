@@ -21,7 +21,9 @@
 #
 # The 1/N of the inverse FFT can ride on the bandpass and lowpass products
 # (`pbwd`, `scale`): a normalised inverse plan scales in a pass of its own, which
-# on a device is a kernel per subband.
+# on a device is a kernel per subband.  The synthesis takes it in its
+# post-factor, or else in each term of its sum, where those masks have the
+# scaled methods (`mask_scale!(A, M, s)`, `mask_accumulate!(A, M, F, s)`).
 #
 # On a device the loop over outputs is bound by launches: a subband is two small
 # kernels and one FFT too small to fill the device.  An engine built with a
@@ -140,7 +142,12 @@ Other keywords:
 - `pbwd`, `scale`: an unnormalised inverse plan (`plan_brfft`, `plan_bfft`) and
   its normalisation `1 / N` (`N` the number of data samples); the analysis then
   folds `scale` into its masked products instead of calling `pinv`, which saves
-  a pass per output.  The synthesis keeps `pinv`.
+  a pass per output.  The synthesis folds it into the post-factor, or without
+  one into every mask whose terms add to its sum (the bank synthesis masks,
+  or with `pyramid` or `groups` the group synthesis masks, and the lowpass
+  synthesis mask), and ends with `pbwd`, when each of those masks has the
+  method with a scale ([`mask_scale!`](@ref), [`mask_accumulate!`](@ref));
+  else it ends with `pinv`.
 - `planner`, `output`: analysis in chunks of outputs, for devices (needs `pbwd`).
   `planner(B, R)` returns the unnormalised plan `pbwd` would be for a stack `B`
   of spectra like `X` to a stack `R` of outputs like the array `output`, both
@@ -182,6 +189,7 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     pbwd::R                     # the analysis' inverse plan, normalised by `scale`
     scale::S
     sbox::SB                    # `scale`, boxed once (a `Ref`)
+    fold::Bool                  # the synthesis folds `scale` into its masks and ends with `pbwd`
     post::PO                    # post-factor of the synthesis sum, or `nothing`
     rbufs::RB                   # per task: a real array like the data, or `nothing` (one channel)
     X2::X2T                     # flat split-complex engines: channel 2's spectrum,
@@ -228,6 +236,7 @@ Base.@constprop :aggressive function MaskBankEngine(
     planner === nothing || (pbwd !== nothing && output !== nothing) ||
         throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
     s = real(eltype(X))(pbwd === nothing ? 1 : scale)
+    fold = pbwd !== nothing && _folds_scale(X, s, post, pyramid_syn, coarse_syn, banks)
     nt = tasks === nothing ? n_tasks(X, length(items)) : min(Int(tasks), n_tasks(X, length(items)))
     chunked = planner !== nothing
     # Group buffers: read by the pyramid analysis, the group synthesis and the
@@ -245,7 +254,7 @@ Base.@constprop :aggressive function MaskBankEngine(
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
         C[similar(X) for _ in 1:nt], gbufs, C[similar(X) for _ in 2:nt],
-        pfwd, pinv, something(pbwd, pinv), s, Ref(s), post, rbufs,
+        pfwd, pinv, something(pbwd, pinv), s, Ref(s), fold, post, rbufs,
         X2, both ? [rbuf() for _ in 1:nt] : nothing,
         C[similar(X) for _ in 2:(both ? nt : 1)], C[similar(X) for _ in 1:(both && pyramid_syn !== nothing ? nt : 0)],
         space, [rbuf() for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch
@@ -353,8 +362,16 @@ and falls back to a copy when an output has been replaced by another array.
 """
 function is_last_axis_slice(storage::AbstractArray, A::AbstractArray, i::Integer)
     lead = ntuple(d -> size(storage, d), Val(ndims(storage) - 1))
-    return size(A) == lead && pointer(A) == pointer(storage, (i - 1) * prod(lead) + 1)
+    size(A) == lead || return false
+    _is_slice_view(storage, A, i) && return true
+    return pointer(A) == pointer(storage, (i - 1) * prod(lead) + 1)
 end
+
+# A view of `storage` that is its slice i, recognised without `pointer`, which
+# on a device array costs a stream query.
+_is_slice_view(storage, A::SubArray, i) =
+    parent(A) === storage && parentindices(A) == parentindices(selectdim(storage, ndims(storage), i))
+_is_slice_view(storage, A, i) = false
 
 # The slices `items` of `storage`, if the outputs of those items are them.
 function _stored(storage, coeffs, e::MaskBankEngine, items::UnitRange{Int})
@@ -503,20 +520,41 @@ function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threade
         if e.coarse_syn !== nothing
             F = e.buffers[1]
             _load!(F, e, 1, c, mask_bank_coarse(coeffs))
-            mask_accumulate!(acc, e.coarse_syn, F)
+            _accumulate!(acc, e.coarse_syn, F, _sum_scale(e))
         end
-        _post!(acc, e.post)
+        _post!(acc, e.post, e)
         _finish!(x, e, e.rbufs, c, acc)
     end
     return x
 end
 
-_finish!(x, e::MaskBankEngine, ::Nothing, c::Int, acc) = mul!(x, e.pinv, acc)
+_finish!(x, e::MaskBankEngine, ::Nothing, c::Int, acc) = _inverse_fft!(x, e, acc)
 
 function _finish!(x, e::MaskBankEngine, rbufs::Vector, c::Int, acc)
     R = rbufs[1]
-    mul!(R, e.pinv, acc)
+    _inverse_fft!(R, e, acc)
     return _set_channel!(x, R, c)
+end
+
+# The synthesis' inverse FFT: unnormalised where the masks took its scale.
+_inverse_fft!(R, e::MaskBankEngine, acc) = e.fold ? mul!(R, e.pbwd, acc) : mul!(R, e.pinv, acc)
+
+# The scale of each term added to the synthesis sum: `e.sbox` where the engine
+# folds it there (no post-factor, which takes it otherwise), else `nothing`.
+_sum_scale(e::MaskBankEngine) = e.fold && e.post === nothing ? e.sbox : nothing
+
+# A += s · M · F with s = `sbox[]`, or A += M · F.
+_accumulate!(A, M, F, ::Nothing) = mask_accumulate!(A, M, F)
+_accumulate!(A, M, F, sbox::Ref) = mask_accumulate!(A, M, F, sbox[])
+
+# Whether the synthesis can take the scale `s`: in the post-factor, if any,
+# else in every mask whose terms add to the synthesis sum.
+function _folds_scale(X, s, post, pyramid_syn, coarse_syn, banks)
+    post === nothing || return applicable(mask_scale!, X, post, s)
+    takes(M) = applicable(mask_accumulate!, X, M, X, s)
+    coarse_syn === nothing || takes(coarse_syn) || return false
+    pyramid_syn === nothing || return all(takes, pyramid_syn)
+    return all(b -> all(takes, b.syn), banks)
 end
 
 # acc += the synthesis of channel c of the outputs `e.items[range]`, with task
@@ -528,7 +566,7 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
         for n in range
             it = e.items[n]
             _load!(F, e, t, c, mask_bank_subband(coeffs, it.index))
-            mask_accumulate!(acc, e.banks[it.bank].syn[it.channel], F)
+            _accumulate!(acc, e.banks[it.bank].syn[it.channel], F, _sum_scale(e))
         end
         return acc
     end
@@ -539,7 +577,7 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
         P = e.pyramid_syn[g]
         if _in_space(e, g)
             _space_sum!(S, coeffs, e, r, c)
-            _add_masked!(acc, P, mul!(F, e.pfwd, S))
+            _add_masked!(acc, P, mul!(F, e.pfwd, S), e)
         else
             fill!(Y, zero(eltype(Y)))
             for n in r
@@ -547,13 +585,13 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
                 _load!(F, e, t, c, mask_bank_subband(coeffs, it.index))
                 mask_accumulate!(Y, e.banks[it.bank].syn[it.channel], F)
             end
-            _add_masked!(acc, P, Y)
+            _add_masked!(acc, P, Y, e)
         end
     end
     return acc
 end
 
-_add_masked!(acc, P, Y) = mask_accumulate!(acc, P, Y)
+_add_masked!(acc, P, Y, e::MaskBankEngine) = _accumulate!(acc, P, Y, _sum_scale(e))
 
 # ── Streaming ─────────────────────────────────────────────────────────────────
 
@@ -738,7 +776,7 @@ function _inverse_both_items!(coeffs, e::MaskBankEngine, range, t::Int)
     a2 = t == 1 ? e.X2 : fill!(e.partials2[t - 1], zero(eltype(e.X)))
     F, R1, R2 = e.buffers[t], e.rbufs[t], e.rbufs2[t]
     if e.pyramid_syn === nothing
-        _accumulate_both!(a1, a2, coeffs, e, range, F, R1, R2)
+        _accumulate_both!(a1, a2, coeffs, e, range, F, R1, R2, _sum_scale(e))
         return nothing
     end
     Y1, Y2 = e.groups[t], e.groups2[t]
@@ -746,29 +784,30 @@ function _inverse_both_items!(coeffs, e::MaskBankEngine, range, t::Int)
         P = e.pyramid_syn[e.items[first(r)].pyramid]
         if _in_space(e, e.items[first(r)].pyramid)
             _space_sum_both!(R1, R2, coeffs, e, r)
-            _add_masked!(a1, P, mul!(F, e.pfwd, R1))
-            _add_masked!(a2, P, mul!(F, e.pfwd, R2))
+            _add_masked!(a1, P, mul!(F, e.pfwd, R1), e)
+            _add_masked!(a2, P, mul!(F, e.pfwd, R2), e)
         else
             fill!(Y1, zero(eltype(Y1)))
             fill!(Y2, zero(eltype(Y2)))
-            _accumulate_both!(Y1, Y2, coeffs, e, r, F, R1, R2)
-            _add_masked!(a1, P, Y1)
-            _add_masked!(a2, P, Y2)
+            _accumulate_both!(Y1, Y2, coeffs, e, r, F, R1, R2, nothing)
+            _add_masked!(a1, P, Y1, e)
+            _add_masked!(a2, P, Y2, e)
         end
     end
     return nothing
 end
 
-# Y1, Y2 += the bank synthesis of both channels of the outputs `e.items[r]`.
-function _accumulate_both!(Y1, Y2, coeffs, e::MaskBankEngine, r, F, R1, R2)
+# Y1, Y2 += the bank synthesis of both channels of the outputs `e.items[r]`,
+# scaled by `sbox[]` unless `nothing`.
+function _accumulate_both!(Y1, Y2, coeffs, e::MaskBankEngine, r, F, R1, R2, sbox)
     for n in r
         it = e.items[n]
         out = mask_bank_subband(coeffs, it.index)
         H = e.banks[it.bank].syn[it.channel]
         _get_channel!(R1, out, 1)
-        mask_accumulate!(Y1, H, mul!(F, e.pfwd, R1))
+        _accumulate!(Y1, H, mul!(F, e.pfwd, R1), sbox)
         _get_channel!(R2, out, 2)
-        mask_accumulate!(Y2, H, mul!(F, e.pfwd, R2))
+        _accumulate!(Y2, H, mul!(F, e.pfwd, R2), sbox)
     end
     return nothing
 end
@@ -779,19 +818,19 @@ function _finish_both!(x, coeffs, e::MaskBankEngine)
     if e.coarse_syn !== nothing
         low = mask_bank_coarse(coeffs)
         _get_channel!(R1, low, 1)
-        mask_accumulate!(e.X, e.coarse_syn, mul!(F, e.pfwd, R1))
+        _accumulate!(e.X, e.coarse_syn, mul!(F, e.pfwd, R1), _sum_scale(e))
         _get_channel!(R2, low, 2)
-        mask_accumulate!(e.X2, e.coarse_syn, mul!(F, e.pfwd, R2))
+        _accumulate!(e.X2, e.coarse_syn, mul!(F, e.pfwd, R2), _sum_scale(e))
     end
-    _post!(e.X, e.post)
-    _post!(e.X2, e.post)
-    mul!(R1, e.pinv, e.X)
-    mul!(R2, e.pinv, e.X2)
+    _post!(e.X, e.post, e)
+    _post!(e.X2, e.post, e)
+    _inverse_fft!(R1, e, e.X)
+    _inverse_fft!(R2, e, e.X2)
     return @.. x = complex(R1, R2)
 end
 
-_post!(acc, ::Nothing) = acc
-_post!(acc, post) = mask_scale!(acc, post)
+_post!(acc, ::Nothing, e::MaskBankEngine) = acc
+_post!(acc, post, e::MaskBankEngine) = e.fold ? mask_scale!(acc, post, e.sbox[]) : mask_scale!(acc, post)
 
 # ── Chunked analysis and synthesis ───────────────────────────────────────────
 
@@ -1109,11 +1148,12 @@ function _mask_bank_inverse_batched!(acc, coeffs, e::MaskBankEngine, bt::_MaskBa
     Y = e.groups[1]
     storage = mask_bank_storage(coeffs)
     target, grid = e.pyramid_syn === nothing ? (bt.Xv, e.X) : (bt.Yv, Y)
+    sbox = e.pyramid_syn === nothing ? _sum_scale(e) : nothing
     g = 0
     for (q, ch) in enumerate(bt.chunks)
         it = e.items[first(ch.items)]
         if e.pyramid_syn !== nothing && it.pyramid != g
-            g == 0 || _add_masked!(acc, e.pyramid_syn[g], Y)
+            g == 0 || _add_masked!(acc, e.pyramid_syn[g], Y, e)
             fill!(Y, zero(eltype(Y)))
             g = it.pyramid
         end
@@ -1130,42 +1170,50 @@ function _mask_bank_inverse_batched!(acc, coeffs, e::MaskBankEngine, bt::_MaskBa
             src = Rn
         end
         mul!(bt.B[ch.plan], bt.fplans[ch.plan], src)
-        _chunk_accumulate!(target, grid, bt, ch, bt.smasks[q])
+        _chunk_accumulate!(target, grid, bt, ch, bt.smasks[q], sbox)
     end
-    g == 0 || _add_masked!(acc, e.pyramid_syn[g], Y)
+    g == 0 || _add_masked!(acc, e.pyramid_syn[g], Y, e)
     return acc
 end
 
 _take!(R, out, ::Nothing, c::Int) = copyto!(R, out)
 _take!(R, out, ::Vector, c::Int) = _get_channel!(R, out, c)
 
-_chunk_accumulate!(a, grid, bt, ch, M::AbstractMatrix) = _masked_column_sum!(a, bt.Bm[ch.plan], M)
+# The chunk's masked spectra added into a (as a vector) and grid, scaled by
+# `sbox[]` unless `nothing`.
+_chunk_accumulate!(a, grid, bt, ch, M::AbstractMatrix, sbox) = _masked_column_sum!(a, bt.Bm[ch.plan], M, sbox)
 
-function _chunk_accumulate!(a, grid, bt, ch, M::_SparseChunk)
+function _chunk_accumulate!(a, grid, bt, ch, M::_SparseChunk, sbox)
+    s = sbox === nothing ? true : sbox[]
     # Unchecked, as in `_chunk_apply!`; within a layer the grid points are distinct.
     for l in M.layers
         pts, src, val = view(M.pts, l), view(M.src, l), view(M.val, l)
-        @inbounds view(a, pts) .+= val .* view(bt.Bv, src)
+        @inbounds view(a, pts) .+= (s .* val) .* view(bt.Bv, src)
     end
     return a
 end
 
-function _chunk_accumulate!(a, grid, bt, ch, M::_MaskRange)
+function _chunk_accumulate!(a, grid, bt, ch, M::_MaskRange, sbox)
     B = parent(bt.B[1])
     for (j, m) in enumerate(M.masks)
-        mask_accumulate!(grid, m, selectdim(B, ndims(B), j))
+        _accumulate!(grid, m, selectdim(B, ndims(B), j), sbox)
     end
     return a
 end
 
-# a .+= Σⱼ M[:, j] .* B[:, j], as one broadcast over the rows: one kernel on a
-# device, with no temporary (a matrix-vector product with a vector of ones
+# a .+= s .* Σⱼ M[:, j] .* B[:, j] (s = `sbox[]`; 1 for `nothing`), as one
+# broadcast over the rows: one kernel on a device, with no temporary (a matrix-vector product with a vector of ones
 # allocates a scalar on the device per call, which a CUDA graph cannot capture,
 # and is 2–4× slower on an A100).
-function _masked_column_sum!(a::AbstractVector, B::AbstractMatrix, M::AbstractMatrix)
+function _masked_column_sum!(a::AbstractVector, B::AbstractMatrix, M::AbstractMatrix, sbox = nothing)
     axes(B) == axes(M) && axes(B, 1) == axes(a, 1) ||
         throw(DimensionMismatch("column sum of $(size(B)) and $(size(M)) into $(size(a))"))
-    a .+= _masked_row_sum.(Ref(B), Ref(M), axes(a, 1))
+    if sbox === nothing
+        a .+= _masked_row_sum.(Ref(B), Ref(M), axes(a, 1))
+    else
+        s = sbox[]
+        a .+= s .* _masked_row_sum.(Ref(B), Ref(M), axes(a, 1))
+    end
     return a
 end
 
@@ -1229,7 +1277,7 @@ _chunked_synthesis(::Nothing) = false
 
 _with_batch(e::MaskBankEngine, bt) = MaskBankEngine(
     e.pyramid_ana, e.pyramid_syn, e.coarse_ana, e.coarse_syn, e.banks, e.items, e.X, e.buffers, e.groups,
-    e.partials, e.pfwd, e.pinv, e.pbwd, e.scale, e.sbox, e.post, e.rbufs, e.X2, e.rbufs2,
+    e.partials, e.pfwd, e.pinv, e.pbwd, e.scale, e.sbox, e.fold, e.post, e.rbufs, e.X2, e.rbufs2,
     e.partials2, e.groups2, e.space, e.sbufs, e.tuning, bt
 )
 

@@ -558,3 +558,57 @@ end
         @test w == complex.(ya, yb)
     end
 end
+
+@testitem "Mask-bank engine: the synthesis folds the inverse FFT's scale" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask,
+        mask_apply!, mask_accumulate!, mask_bank_forward!, mask_bank_inverse!
+    using FFTW, Random
+    struct FoldCoefficients{A}
+        subbands::Vector{A}
+    end
+    MultiscaleFilterBanks.mask_bank_subband(c::FoldCoefficients, (i,)) = c.subbands[i]
+    # A mask kind without the scaled accumulate.
+    struct Unscalable{M}
+        m::M
+    end
+    MultiscaleFilterBanks.mask_apply!(Z, M::Unscalable, X) = mask_apply!(Z, M.m, X)
+    MultiscaleFilterBanks.mask_apply!(Z, M::Unscalable, X, s) = mask_apply!(Z, M.m, X, s)
+    MultiscaleFilterBanks.mask_accumulate!(A, M::Unscalable, F) = mask_accumulate!(A, M.m, F)
+
+    rng = Xoshiro(5)
+    dims = (12, 10)
+    x = randn(rng, dims...)
+    X = rfft(x)
+    rd = size(X)
+    # Masks whose squares sum to one: the synthesis inverts the analysis.  They
+    # vary along the first axis only, so they are symmetric on the rfft grid.
+    raw = [repeat(rand(rng, rd[1]) .+ 0.1, 1, rd[2]) for _ in 1:3]
+    den = sum(m .^ 2 for m in raw)
+    A = [m ./ sqrt.(den) for m in raw]
+    items = [MaskItem((k,), 1, 1, k) for k in 1:3]
+    pf, pi, pb = plan_rfft(x), plan_irfft(X, dims[1]), plan_brfft(X, dims[1])
+    build(masks; kw...) = MaskBankEngine([MaskBank(masks)], items, similar(X), pf, pi; pbwd = pb, scale = 1 / length(x), kw...)
+    function roundtrip(e)
+        c = FoldCoefficients([similar(x) for _ in 1:3])
+        mask_bank_forward!(c, x, e, false)
+        y = zero(x)
+        mask_bank_inverse!(y, c, e, false)
+        return y
+    end
+    for e in (build(A), build([SparseMask(rd, collect(1:prod(rd)), vec(m)) for m in A]), build(ProductMask.(A)))
+        @test e.fold
+        @test roundtrip(e) ≈ x
+    end
+    # A mask without the scaled method, or no unnormalised plan: the synthesis
+    # ends with the normalised plan.
+    for e in (build(Unscalable.(A)), MaskBankEngine([MaskBank(A)], items, similar(X), pf, pi))
+        @test !e.fold
+        @test roundtrip(e) ≈ x
+    end
+    # With a post-factor the scale goes there, whatever the masks.
+    for post in (1 ./ den, ProductMask(1 ./ den))
+        e = build(Unscalable.(raw); post)
+        @test e.fold
+        @test roundtrip(e) ≈ x
+    end
+end

@@ -74,18 +74,21 @@ this, [`mask_accumulate!`](@ref) and, to be a synthesis post-factor,
 function mask_apply! end
 
 """
-    mask_accumulate!(A, M, F) -> A
+    mask_accumulate!(A, M, F[, s]) -> A
 
-`A += M · F` on the grid for the mask `M`; see [`mask_apply!`](@ref).
+`A += M · F` on the grid for the mask `M`, or `A += s · M · F` with the scalar
+`s`; see [`mask_apply!`](@ref).  A [`MaskBankEngine`](@ref) whose synthesis
+masks all have the method with `s` folds the normalisation of the inverse
+FFT into them; without it the engine scales in a pass of its own.
 """
 function mask_accumulate! end
 
 """
-    mask_scale!(A, M) -> A
+    mask_scale!(A, M[, s]) -> A
 
-`A = M · A` on the grid for the mask `M`: a dense array or a
-[`ProductMask`](@ref) (the post-factor of a [`MaskBankEngine`](@ref)'s
-synthesis).
+`A = M · A` on the grid for the mask `M`, or `A = s · M · A` with the scalar
+`s`: a dense array or a [`ProductMask`](@ref) (the post-factor of a
+[`MaskBankEngine`](@ref)'s synthesis).
 """
 function mask_scale! end
 
@@ -95,17 +98,22 @@ function mask_scale! end
 mask_apply!(Z, M::AbstractArray, X) = (@.. Z = M * X; Z)
 mask_apply!(Z, M::AbstractArray, X, s) = (@.. Z = s * M * X; Z)
 mask_accumulate!(A, M::AbstractArray, F) = (@.. A += M * F; A)
+mask_accumulate!(A, M::AbstractArray, F, s) = (@.. A += s * M * F; A)
 mask_scale!(A, M::AbstractArray) = (@.. A = M * A; A)
+mask_scale!(A, M::AbstractArray, s) = (@.. A = s * M * A; A)
 
 mask_apply!(Z, ::IdentityMask, X) = (@.. Z = X; Z)
 mask_apply!(Z, ::IdentityMask, X, s) = (@.. Z = s * X; Z)
 mask_accumulate!(A, ::IdentityMask, F) = (@.. A += F; A)
+mask_accumulate!(A, ::IdentityMask, F, s) = (@.. A += s * F; A)
 
 # Product masks: Base's broadcast, which expands the singleton axes.
 mask_apply!(Z, M::ProductMask, X) = (Z .= (*).(M.factors...) .* X; Z)
 mask_apply!(Z, M::ProductMask, X, s) = (Z .= s .* (*).(M.factors...) .* X; Z)
 mask_accumulate!(A, M::ProductMask, F) = (A .+= (*).(M.factors...) .* F; A)
+mask_accumulate!(A, M::ProductMask, F, s) = (A .+= s .* (*).(M.factors...) .* F; A)
 mask_scale!(A, M::ProductMask) = (A .= (*).(M.factors...) .* A; A)
+mask_scale!(A, M::ProductMask, s) = (A .= s .* (*).(M.factors...) .* A; A)
 
 # Sparse masks.
 mask_apply!(Z, M::SparseMask, X) = mask_apply!(Z, M, X, true)
@@ -117,9 +125,11 @@ function mask_apply!(Z, M::SparseMask, X, s)
     return Z
 end
 
-function mask_accumulate!(A, M::SparseMask, F)
+mask_accumulate!(A, M::SparseMask, F) = mask_accumulate!(A, M, F, true)
+
+function mask_accumulate!(A, M::SparseMask, F, s)
     _check_grid(M, A, F)
-    _scatter_add!(A, M, F)
+    _scatter_add!(A, M, F, s)
     return A
 end
 
@@ -136,11 +146,11 @@ function _gather!(Z::Array, M::SparseMask{<:Any, <:Array, <:Array}, X::Array, s)
     return Z
 end
 
-function _scatter_add!(A::Array, M::SparseMask{<:Any, <:Array, <:Array}, F::Array)
+function _scatter_add!(A::Array, M::SparseMask{<:Any, <:Array, <:Array}, F::Array, s)
     idx, val = M.idx, M.val
     for k in eachindex(idx, val)
         i = idx[k]
-        A[i] += val[k] * F[i]
+        A[i] += s * val[k] * F[i]
     end
     return A
 end
@@ -154,8 +164,8 @@ function _gather!(Z, M::SparseMask, X, s)
     return Z
 end
 
-function _scatter_add!(A, M::SparseMask, F)
-    @inbounds view(vec(A), M.idx) .+= M.val .* view(vec(F), M.idx)
+function _scatter_add!(A, M::SparseMask, F, s)
+    @inbounds view(vec(A), M.idx) .+= (s .* M.val) .* view(vec(F), M.idx)
     return A
 end
 

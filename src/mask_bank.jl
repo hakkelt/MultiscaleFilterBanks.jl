@@ -133,8 +133,11 @@ Other keywords:
   channels' sums (except the chunked synthesis, which runs the channels one
   after the other); that engine holds a second spectrum, a second real buffer
   and partial sum per task (and group buffer, with `groups`).  With `pyramid`
-  the channels run one after the other.  The chunked paths plan from stacks
-  of real outputs (`R` below is real).
+  the threaded paths run the channels one after the other, and the streaming
+  paths both channels of an output together, with a second spectrum, group
+  buffer and real buffer: those of task 2 when the engine has two tasks or
+  more, else three more arrays.  The chunked paths plan from stacks of real
+  outputs (`R` below is real).
 - `post`: a mask (dense or [`ProductMask`](@ref)) multiplying the synthesis sum
   before its inverse FFT, or `nothing` (the default) for none.  With analysis
   masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
@@ -192,10 +195,10 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     fold::Bool                  # the synthesis folds `scale` into its masks and ends with `pbwd`
     post::PO                    # post-factor of the synthesis sum, or `nothing`
     rbufs::RB                   # per task: a real array like the data, or `nothing` (one channel)
-    X2::X2T                     # flat split-complex engines: channel 2's spectrum,
-    rbufs2::RB2                 # and per task a second real array; else `nothing`
-    partials2::Vector{C}        # the same engines: per task ≥ 2, channel 2's partial synthesis sum,
-    groups2::Vector{C}          # and with group synthesis masks, per task channel 2's group sum
+    X2::X2T                     # split-complex engines: channel 2's spectrum,
+    rbufs2::RB2                 # and per task (one task with pyramid analysis masks) a second real array; else `nothing`
+    partials2::Vector{C}        # flat split-complex engines: per task ≥ 2, channel 2's partial synthesis sum;
+    groups2::Vector{C}          # split-complex engines with group synthesis masks: per task (as `rbufs2`) channel 2's group sum
     space::SP                   # per group: whether its outputs are summed in space (`IdentityMask`), or `nothing`
     sbufs::SBT                  # one-channel engines with such groups: per task a real array; else empty
     tuning::TU                  # (planner, forward_planner, output) of the chunked paths, or `nothing`
@@ -243,20 +246,28 @@ Base.@constprop :aggressive function MaskBankEngine(
     # chunked paths only.
     grouped = pyramid_ana !== nothing || pyramid_syn !== nothing || chunked
     gbufs = C[similar(X) for _ in 1:(grouped ? nt : 0)]
+    partials = C[similar(X) for _ in 2:nt]
     rbuf() = similar(X, real(eltype(X)), size(pfwd))
     rbufs = split_complex ? [rbuf() for _ in 1:nt] : nothing
     both = split_complex && pyramid_ana === nothing
     space = _space_groups(items, pyramid_syn, banks)
     spaced = space !== nothing && any(space)
     tuning = chunked ? (planner, forward_planner, output) : nothing
-    X2 = both ? similar(X) : nothing
+    # Split-complex engines with pyramid analysis masks run the threaded paths
+    # one channel at a time, and channel 2's buffers serve only the streaming
+    # paths, which run on task 1: with two tasks or more they are task 2's
+    # partial sum, group buffer and real array, idle meanwhile.
+    idle = !both && nt >= 2
+    X2 = both ? similar(X) : split_complex ? (idle ? partials[1] : similar(X)) : nothing
+    rbufs2 = both ? [rbuf() for _ in 1:nt] : split_complex ? [idle ? rbufs[2] : rbuf()] : nothing
+    groups2 = both ? C[similar(X) for _ in 1:(pyramid_syn !== nothing ? nt : 0)] :
+        split_complex ? C[idle ? gbufs[2] : similar(X)] : C[]
     batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, chunk_samples; split = split_complex, X2) : nothing
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
-        C[similar(X) for _ in 1:nt], gbufs, C[similar(X) for _ in 2:nt],
+        C[similar(X) for _ in 1:nt], gbufs, partials,
         pfwd, pinv, something(pbwd, pinv), s, Ref(s), fold, post, rbufs,
-        X2, both ? [rbuf() for _ in 1:nt] : nothing,
-        C[similar(X) for _ in 2:(both ? nt : 1)], C[similar(X) for _ in 1:(both && pyramid_syn !== nothing ? nt : 0)],
+        X2, rbufs2, C[similar(X) for _ in 2:(both ? nt : 1)], groups2,
         space, [rbuf() for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch
     )
 end
@@ -393,7 +404,7 @@ Allocates nothing.
 function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine, threaded::Bool)
     threaded = loop_threaded(threaded)
     e.batch === nothing || e.batch.X2 === nothing || return _mask_bank_forward_split!(coeffs, x, e, e.batch)
-    e.X2 === nothing || return _mask_bank_forward_both!(coeffs, x, e, threaded)
+    _flat_split(e) && return _mask_bank_forward_both!(coeffs, x, e, threaded)
     for c in 1:_n_channels(e)
         _spectrum!(e, x, c)
         if e.batch === nothing
@@ -467,15 +478,34 @@ function _spectra_both!(e::MaskBankEngine, x)
     return _spectrum!(e, x, 1)
 end
 
-# Both channels of the outputs `e.items[range]`, with task t's buffers.
+# Whether the threaded paths run both channels of an output together: a
+# split-complex engine without pyramid analysis masks.
+_flat_split(e::MaskBankEngine) = e.X2 !== nothing && e.pyramid_ana === nothing
+
+# Both channels of the outputs `e.items[range]`, with task t's buffers.  With
+# pyramid analysis masks the bank masks apply to both channels' bandpass
+# spectra, formed in the group buffers when the group changes.
 function _forward_both_items!(coeffs, e::MaskBankEngine, range, t::Int)
     Z, R1, R2 = e.buffers[t], e.rbufs[t], e.rbufs2[t]
+    g = 0
     for n in range
         it = e.items[n]
         H = e.banks[it.bank].ana[it.channel]
-        _scaled_apply!(Z, H, e.X, e.sbox)
-        mul!(R1, e.pbwd, Z)
-        _scaled_apply!(Z, H, e.X2, e.sbox)
+        if e.pyramid_ana === nothing
+            _scaled_apply!(Z, H, e.X, e.sbox)
+            mul!(R1, e.pbwd, Z)
+            _scaled_apply!(Z, H, e.X2, e.sbox)
+        else
+            Y1, Y2 = e.groups[t], e.groups2[t]
+            if it.pyramid != g
+                g = it.pyramid
+                _bandpass!(Y1, e, g)
+                mask_apply!(Y2, e.pyramid_ana[g], e.X2, e.scale)
+            end
+            mask_apply!(Z, H, Y1)
+            mul!(R1, e.pbwd, Z)
+            mask_apply!(Z, H, Y2)
+        end
         mul!(R2, e.pbwd, Z)
         out = mask_bank_subband(coeffs, it.index)
         @.. out = complex(R1, R2)
@@ -506,7 +536,7 @@ Allocates nothing.
 """
 function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threaded::Bool)
     threaded = loop_threaded(threaded)
-    e.X2 === nothing || _chunked_synthesis(e.batch) || return _mask_bank_inverse_both!(x, coeffs, e, threaded)
+    _flat_split(e) && !_chunked_synthesis(e.batch) && return _mask_bank_inverse_both!(x, coeffs, e, threaded)
     acc = e.X
     for c in 1:_n_channels(e)
         fill!(acc, zero(eltype(acc)))
@@ -616,14 +646,6 @@ end
 mask_bank_subband(s::_Source, index) = s.f(index)
 mask_bank_coarse(s::_Source) = s.f(nothing)
 
-# Whether every output of a call is read (or written) once: one channel, or a
-# split-complex engine that runs both channels per output.
-function _check_streaming(e::MaskBankEngine)
-    e.rbufs === nothing || e.X2 !== nothing ||
-        throw(ArgumentError("streaming complex data needs a split-complex engine without pyramid analysis masks"))
-    return nothing
-end
-
 """
     mask_bank_stream_forward!(f, out, x, e::MaskBankEngine) -> nothing
 
@@ -632,11 +654,10 @@ written into `out` (an array like an output) and `f(index, out)` is called with
 the item's `index`; then the lowpass, with `index = nothing`, if the engine has
 one.  `out` is overwritten by the next output, so `f` copies or reduces it.
 Runs in the calling task, one output at a time also on an engine with a
-`planner`.  A split-complex engine needs to run both channels of an output
-together, which engines without `pyramid` analysis masks do.  Allocates nothing.
+`planner`.  A split-complex engine runs both channels of each output together,
+so `out` is written once per output.  Allocates nothing.
 """
 function mask_bank_stream_forward!(f, out::AbstractArray, x::AbstractArray, e::MaskBankEngine)
-    _check_streaming(e)
     sink = _Sink(f, out)
     n = length(e.items)
     if e.X2 !== nothing
@@ -661,11 +682,10 @@ end
 Synthesis into `x` of outputs given one at a time: `source(index)` returns the
 output of each item's `index`, in order, and `source(nothing)` the lowpass if
 the engine has one.  Each is read once, before the next call, so `source` may
-reuse one buffer.  Runs in the calling task; split-complex engines as for
-[`mask_bank_stream_forward!`](@ref).  Allocates nothing beyond what `source` does.
+reuse one buffer.  Runs in the calling task; a split-complex engine reads both
+channels of each output together.  Allocates nothing beyond what `source` does.
 """
 function mask_bank_stream_inverse!(source, x::AbstractArray, e::MaskBankEngine)
-    _check_streaming(e)
     e.X2 === nothing || return _mask_bank_inverse_both!(x, _Source(source), e, false)
     return mask_bank_inverse!(x, _Source(source), e, false)
 end

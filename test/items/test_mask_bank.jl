@@ -429,19 +429,45 @@ end
         end
     end
 
-    # Streaming complex data through an engine that runs the channels one after
-    # the other would read every output twice.
-    dims = (8, 8)
-    X = rfft(zeros(dims))
-    P = [ones(size(X))]
-    e = MaskBankEngine(
-        [MaskBank([ones(size(X))])], [MaskItem((1,), 1, 1, 1)], X, plan_rfft(zeros(dims)), plan_irfft(X, 8);
-        pyramid = MaskBank(P), split_complex = true
-    )
-    @test_throws "streaming complex data needs a split-complex engine without pyramid" mask_bank_stream_forward!(
-        (i, o) -> nothing, zeros(ComplexF64, dims), zeros(ComplexF64, dims), e
-    )
-    @test_throws "streaming complex data" mask_bank_stream_inverse!(i -> zeros(ComplexF64, dims), zeros(ComplexF64, dims), e)
+    # A split-complex engine with pyramid analysis masks runs the threaded paths
+    # one channel at a time and streams both channels of an output together;
+    # with two tasks, channel 2's streaming buffers are task 2's.
+    rng = Xoshiro(3)
+    dims = (12, 10)
+    a, b = randn(rng, dims...), randn(rng, dims...)
+    z = complex.(a, b)
+    X = rfft(a)
+    pf, pi = plan_rfft(a), plan_irfft(X, dims[1])
+    P = symmetric_masks(rng, dims, 2)
+    H = symmetric_masks(rng, dims, 3)
+    L = symmetric_masks(rng, dims, 1)[1]
+    items = [MaskItem((k,), k <= 2 ? 1 : 2, 1, k) for k in 1:3]
+    for tasks in (1, 2)
+        e = MaskBankEngine(
+            [MaskBank(H)], items, similar(X), pf, pi; pyramid = MaskBank(P), lowpass = (L, L), split_complex = true, tasks
+        )
+        @test length(e.buffers) == 1 || e.X2 === e.partials[1]
+        cz = LowCoefficients([zero(z) for _ in 1:3], zero(z))
+        mask_bank_forward!(cz, z, e, true)
+        u, w = zero(z), zero(z)
+        mask_bank_inverse!(u, cz, e, false)
+        mask_bank_inverse!(w, cz, e, true)
+        seen = Any[]
+        mask_bank_stream_forward!((i, o) -> push!(seen, (i, copy(o))), zero(z), z, e)
+        @test first.(seen) == [[(k,) for k in 1:3]; nothing]
+        @test all(seen[k][2] == cz.subbands[k] for k in 1:3) && seen[end][2] == cz.coarse
+        v = zero(z)
+        @test mask_bank_stream_inverse!(i -> i === nothing ? cz.coarse : cz.subbands[i[1]], v, e) === v
+        @test v == u
+        # The threaded paths still run after streaming used task 2's buffers.
+        cw, w2 = LowCoefficients([zero(z) for _ in 1:3], zero(z)), zero(z)
+        mask_bank_forward!(cw, z, e, true)
+        @test cw.subbands == cz.subbands && cw.coarse == cz.coarse
+        @test mask_bank_inverse!(w2, cz, e, true) == w
+        buf, g = zero(z), (i, o) -> nothing
+        mask_bank_stream_forward!(g, buf, z, e)
+        @test (@allocated mask_bank_stream_forward!(g, buf, z, e)) == 0
+    end
 end
 
 @testitem "Mask-bank engine: item and lowpass checks" tags = [:pyramid] begin

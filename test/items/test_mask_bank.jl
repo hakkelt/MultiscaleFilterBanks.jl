@@ -261,6 +261,11 @@ end
         subbands::Vector{A}
     end
     MultiscaleFilterBanks.mask_bank_subband(c::FlatCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
+    struct LowCoefficients{A}
+        subbands::Vector{A}
+        coarse::A
+    end
+    MultiscaleFilterBanks.mask_bank_subband(c::LowCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
     sparse(M) = (idx = findall(!iszero, vec(M)); SparseMask(size(M), idx, M[idx]))
 
     # Masks on the rfft grid of real data must be point-symmetric for the
@@ -309,6 +314,22 @@ end
             mask_bank_inverse!(yb, ci, real_engine, threaded)
             @test w == complex.(y, yb)
         end
+        # A lowpass: written once from both channels, still exactly real-linear.
+        L = symmetric_masks(rng, dims, 1)[1]
+        low_real, low_split = build(lowpass = (L, L)), build(lowpass = (L, L), split_complex = true)
+        @test isempty(low_split.groups) && low_split.X2 !== nothing
+        lr = LowCoefficients([zero(a) for _ in 1:n], zero(a))
+        li = LowCoefficients([zero(a) for _ in 1:n], zero(a))
+        lz = LowCoefficients([zero(z) for _ in 1:n], zero(z))
+        for threaded in (false, true)
+            mask_bank_forward!(lr, a, low_real, threaded)
+            mask_bank_forward!(li, b, low_real, threaded)
+            mask_bank_forward!(lz, z, low_split, threaded)
+            @test lz.coarse == complex.(lr.coarse, li.coarse)
+            @test all(lz.subbands[k] == complex.(lr.subbands[k], li.subbands[k]) for k in 1:n)
+        end
+        @test (@allocated mask_bank_forward!(lz, z, low_split, false)) == 0
+
         # No allocations on either path.
         w = zero(z)
         @test (@allocated mask_bank_forward!(cz, z, split_engine, false)) == 0

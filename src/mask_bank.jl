@@ -118,12 +118,16 @@ at most `tasks` when that keyword is given, which bounds the buffers' memory
 
 Other keywords:
 - `split_complex`: `true` for complex data with plans of real data
-  (`plan_rfft`, …): the real and imaginary parts run as two real channels, one
-  after the other, so the masks live on the half spectrum and the transform is
-  exactly real-linear, `T(a + ib) == T(a) + i·T(b)` bit for bit with an engine
-  of the same plans.  The engine then holds a real buffer like the data per
-  task, and its outputs and lowpass are complex arrays.  The chunked paths
-  then plan from stacks of real outputs (`R` below is real).
+  (`plan_rfft`, …): the real and imaginary parts run as two real channels, so
+  the masks live on the half spectrum and the transform is exactly
+  real-linear, `T(a + ib) == T(a) + i·T(b)` bit for bit with an engine of the
+  same plans.  The engine then holds a real buffer like the data per task, and
+  its outputs and lowpass are complex arrays.  Without `pyramid` and
+  `planner`, the analysis forms both channels' spectra first and writes each
+  output once from both channels; that engine holds a second spectrum and a
+  second real buffer per task.  Otherwise the channels run one after the
+  other.  The chunked paths then plan from stacks of real outputs (`R` below
+  is real).
 - `post`: a mask (dense or [`ProductMask`](@ref)) multiplying the synthesis sum
   before its inverse FFT, or `nothing` (the default) for none.  With analysis
   masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
@@ -157,7 +161,7 @@ Other keywords:
   Leave `planner` unset for host arrays, where the threaded loop over outputs
   is faster.
 """
-struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Real, SB <: Ref{S}, PO, RB, TU, BT}
+struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Real, SB <: Ref{S}, PO, RB, X2T, RB2, TU, BT}
     pyramid_ana::GA             # pyramid masks, input spectrum → bandpass g, or `nothing`
     pyramid_syn::GS             # group synthesis masks, or `nothing`
     coarse_ana::KA              # input spectrum → lowpass, or `nothing`
@@ -175,6 +179,8 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     sbox::SB                    # `scale`, boxed once (a `Ref`)
     post::PO                    # post-factor of the synthesis sum, or `nothing`
     rbufs::RB                   # per task: a real array like the data, or `nothing` (one channel)
+    X2::X2T                     # flat split-complex engines without a planner: channel 2's spectrum,
+    rbufs2::RB2                 # and per task a second real array; else `nothing`
     tuning::TU                  # (planner, forward_planner, output) of the chunked paths, or `nothing`
     batch::BT                   # `_MaskBankBatch`: the analysis in chunks, or `nothing`
 end
@@ -212,15 +218,21 @@ function MaskBankEngine(
         throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
     s = real(eltype(X))(pbwd === nothing ? 1 : scale)
     nt = tasks === nothing ? n_tasks(X, length(items)) : min(Int(tasks), n_tasks(X, length(items)))
-    gbufs = C[similar(X) for _ in 1:nt]
-    rbufs = split_complex ? [similar(X, real(eltype(X)), size(pfwd)) for _ in 1:nt] : nothing
     chunked = planner !== nothing
+    # Group buffers: read by the pyramid analysis, the group synthesis and the
+    # chunked paths only.
+    grouped = pyramid_ana !== nothing || pyramid_syn !== nothing || chunked
+    gbufs = C[similar(X) for _ in 1:(grouped ? nt : 0)]
+    rbuf() = similar(X, real(eltype(X)), size(pfwd))
+    rbufs = split_complex ? [rbuf() for _ in 1:nt] : nothing
+    both = split_complex && pyramid_ana === nothing && !chunked
     tuning = chunked ? (planner, forward_planner, output) : nothing
     batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, chunk_samples; split = split_complex) : nothing
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
         C[similar(X) for _ in 1:nt], gbufs, C[similar(X) for _ in 2:nt],
-        pfwd, pinv, something(pbwd, pinv), s, Ref(s), post, rbufs, tuning, batch
+        pfwd, pinv, something(pbwd, pinv), s, Ref(s), post, rbufs,
+        both ? similar(X) : nothing, both ? [rbuf() for _ in 1:nt] : nothing, tuning, batch
     )
 end
 
@@ -348,6 +360,7 @@ Allocates nothing.
 function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine, threaded::Bool)
     threaded = loop_threaded(threaded)
     e.batch === nothing || e.batch.X2 === nothing || return _mask_bank_forward_split!(coeffs, x, e, e.batch)
+    e.X2 === nothing || return _mask_bank_forward_both!(coeffs, x, e, threaded)
     for c in 1:_n_channels(e)
         _spectrum!(e, x, c)
         if e.batch === nothing
@@ -377,23 +390,64 @@ _bandpass!(Y, e::MaskBankEngine, g::Int) = mask_apply!(Y, e.pyramid_ana[g], e.X,
 # bandpass spectrum, formed when the group changes) and FFT buffer Z.  Without
 # pyramid analysis masks the bank masks apply to the spectrum itself.
 function _mask_bank_forward_items!(coeffs, e::MaskBankEngine, range, t::Int, c::Int)
-    Y, Z = e.groups[t], e.buffers[t]
+    Z = e.buffers[t]
+    if e.pyramid_ana === nothing
+        for n in range
+            it = e.items[n]
+            _scaled_apply!(Z, e.banks[it.bank].ana[it.channel], e.X, e.sbox)
+            _store!(mask_bank_subband(coeffs, it.index), e, t, c, Z)
+        end
+        return coeffs
+    end
+    Y = e.groups[t]
     g = 0
     for n in range
         it = e.items[n]
-        H = e.banks[it.bank].ana[it.channel]
-        if e.pyramid_ana === nothing
-            _scaled_apply!(Z, H, e.X, e.sbox)
-        else
-            if it.pyramid != g
-                g = it.pyramid
-                _bandpass!(Y, e, g)
-            end
-            mask_apply!(Z, H, Y)
+        if it.pyramid != g
+            g = it.pyramid
+            _bandpass!(Y, e, g)
         end
+        mask_apply!(Z, e.banks[it.bank].ana[it.channel], Y)
         _store!(mask_bank_subband(coeffs, it.index), e, t, c, Z)
     end
     return coeffs
+end
+
+# The analysis of a flat split-complex engine without a planner: the spectra of
+# both channels first, then per output both channels' inverse FFTs and one pass
+# that writes the complex output.  The output is written once, and its two
+# channels are the real transforms of real(x) and imag(x) bit for bit.
+function _mask_bank_forward_both!(coeffs, x, e::MaskBankEngine, threaded::Bool)
+    R = e.rbufs[1]
+    _get_channel!(R, x, 2)
+    mul!(e.X2, e.pfwd, R)
+    _spectrum!(e, x, 1)
+    foreach_chunk(length(e.items), _n_engine_tasks(e), threaded) do range, t
+        Z, R1, R2 = e.buffers[t], e.rbufs[t], e.rbufs2[t]
+        for n in range
+            it = e.items[n]
+            H = e.banks[it.bank].ana[it.channel]
+            _scaled_apply!(Z, H, e.X, e.sbox)
+            mul!(R1, e.pbwd, Z)
+            _scaled_apply!(Z, H, e.X2, e.sbox)
+            mul!(R2, e.pbwd, Z)
+            out = mask_bank_subband(coeffs, it.index)
+            @.. out = complex(R1, R2)
+        end
+    end
+    e.coarse_ana === nothing || _coarse_both!(mask_bank_coarse(coeffs), e)
+    return coeffs
+end
+
+# The lowpass of both channels, written once.  A function of its own: the
+# closure above must not share variables with its caller.
+function _coarse_both!(out, e::MaskBankEngine)
+    Z, R1, R2 = e.buffers[1], e.rbufs[1], e.rbufs2[1]
+    mask_apply!(Z, e.coarse_ana, e.X, e.scale)
+    mul!(R1, e.pbwd, Z)
+    mask_apply!(Z, e.coarse_ana, e.X2, e.scale)
+    mul!(R2, e.pbwd, Z)
+    return @.. out = complex(R1, R2)
 end
 
 """
@@ -440,7 +494,7 @@ end
 # t's FFT buffer F and group buffer Y.  Without group synthesis masks every output
 # adds into acc itself.
 function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int, c::Int)
-    F, Y = e.buffers[t], e.groups[t]
+    F = e.buffers[t]
     if e.pyramid_syn === nothing
         for n in range
             it = e.items[n]
@@ -449,6 +503,7 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
         end
         return acc
     end
+    Y = e.groups[t]
     g = 0
     for n in range
         it = e.items[n]
@@ -903,7 +958,7 @@ _chunked_synthesis(::Nothing) = false
 
 _with_batch(e::MaskBankEngine, bt) = MaskBankEngine(
     e.pyramid_ana, e.pyramid_syn, e.coarse_ana, e.coarse_syn, e.banks, e.items, e.X, e.buffers, e.groups,
-    e.partials, e.pfwd, e.pinv, e.pbwd, e.scale, e.sbox, e.post, e.rbufs, e.tuning, bt
+    e.partials, e.pfwd, e.pinv, e.pbwd, e.scale, e.sbox, e.post, e.rbufs, e.X2, e.rbufs2, e.tuning, bt
 )
 
 # The shortest of a few forward-and-inverse rounds, in seconds, after a warm-up.

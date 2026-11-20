@@ -515,6 +515,15 @@ end
         mask_bank_inverse!(y1, c1, loop, false)
         mask_bank_inverse!(y2, c2, chunked, false)
         @test y2 ≈ y1
+        # Without the chunked synthesis the analysis chunks run across groups.
+        ana_only = build(; planner, output = x, chunk_samples = 3 * length(X))
+        @test [c.items for c in ana_only.batch.chunks] == [1:3, 4:5, 6:7]
+        c3 = coefficients(x, 7, stacked)
+        mask_bank_forward!(c3, x, ana_only, false)
+        @test all(c3.subbands[k] ≈ c1.subbands[k] for k in 1:7)
+        y4 = zero(x)
+        mask_bank_inverse!(y4, c3, ana_only, false)
+        @test y4 ≈ y1
         # Streaming runs one output at a time, also on a chunked engine.
         @test (chunked.X2 !== nothing) == split
         outs = Any[]

@@ -125,13 +125,14 @@ Other keywords:
   the masks live on the half spectrum and the transform is exactly
   real-linear, `T(a + ib) == T(a) + i·T(b)` bit for bit with an engine of the
   same plans.  The engine then holds a real buffer like the data per task, and
-  its outputs and lowpass are complex arrays.  Without `pyramid` and
-  `planner`, the analysis forms both channels' spectra first and writes each
-  output once from both channels, and the synthesis reads each output once
-  into both channels' sums; that engine holds a second spectrum, a second real
-  buffer and partial sum per task (and group buffer, with `groups`).
-  Otherwise the channels run one after the other.  The chunked paths then plan from stacks of real outputs (`R` below
-  is real).
+  its outputs and lowpass are complex arrays.  Without `pyramid`, the
+  analysis forms both channels' spectra first and writes each output once
+  from both channels, and the synthesis reads each output once into both
+  channels' sums (except the chunked synthesis, which runs the channels one
+  after the other); that engine holds a second spectrum, a second real buffer
+  and partial sum per task (and group buffer, with `groups`).  With `pyramid`
+  the channels run one after the other.  The chunked paths plan from stacks
+  of real outputs (`R` below is real).
 - `post`: a mask (dense or [`ProductMask`](@ref)) multiplying the synthesis sum
   before its inverse FFT, or `nothing` (the default) for none.  With analysis
   masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
@@ -183,7 +184,7 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     sbox::SB                    # `scale`, boxed once (a `Ref`)
     post::PO                    # post-factor of the synthesis sum, or `nothing`
     rbufs::RB                   # per task: a real array like the data, or `nothing` (one channel)
-    X2::X2T                     # flat split-complex engines without a planner: channel 2's spectrum,
+    X2::X2T                     # flat split-complex engines: channel 2's spectrum,
     rbufs2::RB2                 # and per task a second real array; else `nothing`
     partials2::Vector{C}        # the same engines: per task ≥ 2, channel 2's partial synthesis sum,
     groups2::Vector{C}          # and with group synthesis masks, per task channel 2's group sum
@@ -233,17 +234,18 @@ function MaskBankEngine(
     gbufs = C[similar(X) for _ in 1:(grouped ? nt : 0)]
     rbuf() = similar(X, real(eltype(X)), size(pfwd))
     rbufs = split_complex ? [rbuf() for _ in 1:nt] : nothing
-    both = split_complex && pyramid_ana === nothing && !chunked
+    both = split_complex && pyramid_ana === nothing
     space = _space_groups(items, pyramid_syn, banks)
     spaced = space !== nothing && any(space)
     tuning = chunked ? (planner, forward_planner, output) : nothing
-    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, chunk_samples; split = split_complex) : nothing
+    X2 = both ? similar(X) : nothing
+    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, chunk_samples; split = split_complex, X2) : nothing
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
         C[similar(X) for _ in 1:nt], gbufs, C[similar(X) for _ in 2:nt],
         pfwd, pinv, something(pbwd, pinv), s, Ref(s), post, rbufs,
-        both ? similar(X) : nothing, both ? [rbuf() for _ in 1:nt] : nothing,
-        C[similar(X) for _ in 2:(both ? nt : 1)], C[similar(X) for _ in 1:(both && grouped ? nt : 0)],
+        X2, both ? [rbuf() for _ in 1:nt] : nothing,
+        C[similar(X) for _ in 2:(both ? nt : 1)], C[similar(X) for _ in 1:(both && pyramid_syn !== nothing ? nt : 0)],
         space, spaced && !split_complex ? [rbuf() for _ in 1:nt] : nothing, tuning, batch
     )
 end
@@ -485,7 +487,7 @@ Allocates nothing.
 """
 function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threaded::Bool)
     threaded = loop_threaded(threaded)
-    e.X2 === nothing || return _mask_bank_inverse_both!(x, coeffs, e, threaded)
+    e.X2 === nothing || _chunked_synthesis(e.batch) || return _mask_bank_inverse_both!(x, coeffs, e, threaded)
     acc = e.X
     for c in 1:_n_channels(e)
         fill!(acc, zero(eltype(acc)))
@@ -582,7 +584,7 @@ mask_bank_coarse(s::_Source) = s.f(nothing)
 # split-complex engine that runs both channels per output.
 function _check_streaming(e::MaskBankEngine)
     e.rbufs === nothing || e.X2 !== nothing ||
-        throw(ArgumentError("streaming complex data needs a split-complex engine without pyramid analysis masks and planner"))
+        throw(ArgumentError("streaming complex data needs a split-complex engine without pyramid analysis masks"))
     return nothing
 end
 
@@ -593,8 +595,9 @@ Analysis of `x` one output at a time: for every item, in order, the output is
 written into `out` (an array like an output) and `f(index, out)` is called with
 the item's `index`; then the lowpass, with `index = nothing`, if the engine has
 one.  `out` is overwritten by the next output, so `f` copies or reduces it.
-Runs in the calling task.  A split-complex engine needs to run both channels of
-an output together, which flat engines without a `planner` do.  Allocates nothing.
+Runs in the calling task, one output at a time also on an engine with a
+`planner`.  A split-complex engine needs to run both channels of an output
+together, which engines without `pyramid` analysis masks do.  Allocates nothing.
 """
 function mask_bank_stream_forward!(f, out::AbstractArray, x::AbstractArray, e::MaskBankEngine)
     _check_streaming(e)
@@ -627,6 +630,7 @@ reuse one buffer.  Runs in the calling task; split-complex engines as for
 """
 function mask_bank_stream_inverse!(source, x::AbstractArray, e::MaskBankEngine)
     _check_streaming(e)
+    e.X2 === nothing || return _mask_bank_inverse_both!(x, _Source(source), e, false)
     return mask_bank_inverse!(x, _Source(source), e, false)
 end
 
@@ -784,7 +788,7 @@ struct _MaskBankBatch{M <: AbstractMatrix, MV <: AbstractVector, SV, BL <: Abstr
     plans::Vector{P}    # inverse: B → R
     fplans::F           # forward: R → B, or `nothing`
     Bv::BV              # the whole spectrum stack as a vector
-    X2::X2T             # flat split-complex engines: channel 2's spectrum, and
+    X2::X2T             # flat split-complex engines: the engine's channel-2 spectrum, and
     R2::R2T             # a second output stack (leading columns per plan); else `nothing`
     Yv::V               # the group buffer as a vector
     Xv::V               # the input spectrum as a vector
@@ -796,7 +800,7 @@ _chunk_length(::Nothing) = 1
 
 function _mask_bank_batch(
         banks::Vector, pyramid_ana, items::Vector{<:MaskItem}, X::AbstractArray, Y::AbstractArray,
-        output::AbstractArray, planner, forward_planner, chunk_samples::Int; adopt::Bool = true, split::Bool = false
+        output::AbstractArray, planner, forward_planner, chunk_samples::Int; adopt::Bool = true, split::Bool = false, X2 = nothing
     )
     L = length(X)
     kmax = clamp(chunk_samples ÷ L, 1, length(items))
@@ -856,7 +860,7 @@ function _mask_bank_batch(
         [chunk_masks(r, a, [_ana_mask(banks, items[i]) for i in r]) for (r, a, _) in pieces],
         synthesis ? [chunk_masks(r, s, [_syn_mask(banks, items[i]) for i in r]) for (r, _, s) in pieces] : nothing,
         Bl, [view(Bm, :, 1:l) for l in lens], Rl, plans, fplans, vec(B),
-        split && pyramid_ana === nothing ? similar(X) : nothing,
+        split && pyramid_ana === nothing ? X2 : nothing,
         split && pyramid_ana === nothing ? [leading_slices(fill!(similar(R), zero(To)), l) for l in lens] : nothing,
         vec(Y), vec(X),
         pyramid_ana === nothing ? nothing : [vec(P) for P in pyramid_ana]
@@ -1162,7 +1166,7 @@ function tune_mask_bank(e::MaskBankEngine, coeffs, x::AbstractArray)
     best, tbest = current, _time_round(e, coeffs, x, y)
     build(k, synthesis; adopt) = k < 2 ? nothing : _mask_bank_batch(
             e.banks, e.pyramid_ana, e.items, e.X, e.groups[1], output, planner,
-            synthesis ? forward_planner : nothing, k * L; adopt, split = e.rbufs !== nothing
+            synthesis ? forward_planner : nothing, k * L; adopt, split = e.rbufs !== nothing, X2 = e.X2
         )
     # Each chunk length with and (when the engine has a forward planner)
     # without the chunked synthesis, which loses to the loop on large grids.

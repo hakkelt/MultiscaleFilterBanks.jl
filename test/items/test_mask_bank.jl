@@ -462,7 +462,8 @@ end
 end
 
 @testitem "Mask-bank engine: chunked paths with sparse and other masks, split complex" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, mask_bank_forward!, mask_bank_inverse!
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, mask_bank_forward!, mask_bank_inverse!,
+        mask_bank_stream_forward!, mask_bank_stream_inverse!
     using FFTW, Random
 
     struct ChunkCoefficients{A, S, C}
@@ -514,6 +515,14 @@ end
         mask_bank_inverse!(y1, c1, loop, false)
         mask_bank_inverse!(y2, c2, chunked, false)
         @test y2 ≈ y1
+        # Streaming runs one output at a time, also on a chunked engine.
+        @test (chunked.X2 !== nothing) == split
+        outs = Any[]
+        mask_bank_stream_forward!((i, o) -> push!(outs, copy(o)), zero(x), x, chunked)
+        @test length(outs) == 7 && all(outs[k] ≈ c1.subbands[k] for k in 1:7)
+        y3 = zero(x)
+        mask_bank_stream_inverse!(i -> c1.subbands[i[1]], y3, chunked)
+        @test y3 ≈ y1
     end
     # With pyramid masks (fused and group-buffer chunks), split complex data in
     # chunks is exactly the two real channels in chunks.

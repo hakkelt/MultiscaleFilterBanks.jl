@@ -534,26 +534,22 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
     end
     Y = e.groups[t]
     S = _space_buffer(e, t)
-    g = 0
-    fresh = true
-    for n in range
-        it = e.items[n]
-        if it.pyramid != g
-            g == 0 || _flush_group!(acc, e, g, Y, S, F)
-            g = it.pyramid
-            fresh = true
-            _in_space(e, g) || fill!(Y, zero(eltype(Y)))
-        end
-        out = mask_bank_subband(coeffs, it.index)
+    for r in _group_runs(e, range)
+        g = e.items[first(r)].pyramid
+        P = e.pyramid_syn[g]
         if _in_space(e, g)
-            _sum_channel!(S, out, c, fresh)
+            _space_sum!(S, coeffs, e, r, c)
+            _add_masked!(acc, P, mul!(F, e.pfwd, S))
         else
-            _load!(F, e, t, c, out)
-            mask_accumulate!(Y, e.banks[it.bank].syn[it.channel], F)
+            fill!(Y, zero(eltype(Y)))
+            for n in r
+                it = e.items[n]
+                _load!(F, e, t, c, mask_bank_subband(coeffs, it.index))
+                mask_accumulate!(Y, e.banks[it.bank].syn[it.channel], F)
+            end
+            _add_masked!(acc, P, Y)
         end
-        fresh = false
     end
-    g == 0 || _flush_group!(acc, e, g, Y, S, F)
     return acc
 end
 
@@ -636,12 +632,61 @@ function mask_bank_stream_inverse!(source, x::AbstractArray, e::MaskBankEngine)
     return mask_bank_inverse!(x, _Source(source), e, false)
 end
 
-# acc += the synthesis mask of group g · the group's sum: Y on the grid, or S
-# (summed in space) after one FFT into F.
-function _flush_group!(acc, e::MaskBankEngine, g::Int, Y, S, F)
-    _in_space(e, g) || return _add_masked!(acc, e.pyramid_syn[g], Y)
-    mul!(F, e.pfwd, S)
-    return _add_masked!(acc, e.pyramid_syn[g], F)
+# The items of `range` cut where their pyramid mask (group) changes.
+function _group_runs(e::MaskBankEngine, range::UnitRange{Int})
+    return Iterators.map(Iterators.filter(n -> n == first(range) || e.items[n].pyramid != e.items[n - 1].pyramid, range)) do n
+        m = n
+        while m < last(range) && e.items[m + 1].pyramid == e.items[n].pyramid
+            m += 1
+        end
+        n:m
+    end
+end
+
+# S = channel c of the sum of the outputs `e.items[r]`.  On a device, outputs
+# stored as consecutive slices of the container's storage are summed by one
+# broadcast over the grid that loops over them, which pays from about 512² on
+# (Shearlets' NSST levels on an A100: 0.35 → 0.60 ms at 256², 0.51 → 0.28 ms
+# at 512², 1.04 → 0.63 ms at 1024²); else one broadcast per output.
+function _space_sum!(S, coeffs, e::MaskBankEngine, r::UnitRange{Int}, c::Int)
+    if !(S isa Array) && length(S) >= _SPACE_REDUCE_SAMPLES
+        src = _stored(mask_bank_storage(coeffs), coeffs, e, r)
+        if src !== nothing
+            B = reshape(src, length(S), length(r))
+            vec(S) .= _channel_row_sum.(Ref(B), axes(B, 1), c)
+            return S
+        end
+    end
+    for n in r
+        _sum_channel!(S, mask_bank_subband(coeffs, e.items[n].index), c, n == first(r))
+    end
+    return S
+end
+
+const _SPACE_REDUCE_SAMPLES = 2^18
+
+# Both channels' sums, R1 and R2, reading each output once.
+function _space_sum_both!(R1, R2, coeffs, e::MaskBankEngine, r::UnitRange{Int})
+    if !(R1 isa Array) && length(R1) >= _SPACE_REDUCE_SAMPLES && _stored(mask_bank_storage(coeffs), coeffs, e, r) !== nothing
+        _space_sum!(R1, coeffs, e, r, 1)
+        return _space_sum!(R2, coeffs, e, r, 2)
+    end
+    for n in r
+        out = mask_bank_subband(coeffs, e.items[n].index)
+        _sum_channel!(R1, out, 1, n == first(r))
+        _sum_channel!(R2, out, 2, n == first(r))
+    end
+    return R2
+end
+
+# Σⱼ channel c of B[i, j]; the row i lies in B (it is one of its axes).
+function _channel_row_sum(B, i, c::Int)
+    s = zero(real(eltype(B)))
+    for j in axes(B, 2)
+        v = @inbounds B[i, j]
+        s += c == 1 ? real(v) : imag(v)
+    end
+    return s
 end
 
 _in_space(e::MaskBankEngine, g::Int) = _in_space(e.space, g)
@@ -692,46 +737,38 @@ function _inverse_both_items!(coeffs, e::MaskBankEngine, range, t::Int)
     a1 = t == 1 ? e.X : fill!(e.partials[t - 1], zero(eltype(e.X)))
     a2 = t == 1 ? e.X2 : fill!(e.partials2[t - 1], zero(eltype(e.X)))
     F, R1, R2 = e.buffers[t], e.rbufs[t], e.rbufs2[t]
-    grouped = e.pyramid_syn !== nothing
-    Y1, Y2 = grouped && !isempty(e.groups2) ? (e.groups[t], e.groups2[t]) : (a1, a2)
-    g = 0
-    fresh = true
-    for n in range
-        it = e.items[n]
-        if grouped && it.pyramid != g
-            g == 0 || _flush_both!(a1, a2, e, g, Y1, Y2, R1, R2, F)
-            g = it.pyramid
-            fresh = true
-            if !_in_space(e, g)
-                fill!(Y1, zero(eltype(Y1)))
-                fill!(Y2, zero(eltype(Y2)))
-            end
-        end
-        out = mask_bank_subband(coeffs, it.index)
-        if _in_space(e, g)
-            _sum_channel!(R1, out, 1, fresh)
-            _sum_channel!(R2, out, 2, fresh)
-        else
-            H = e.banks[it.bank].syn[it.channel]
-            _get_channel!(R1, out, 1)
-            mask_accumulate!(Y1, H, mul!(F, e.pfwd, R1))
-            _get_channel!(R2, out, 2)
-            mask_accumulate!(Y2, H, mul!(F, e.pfwd, R2))
-        end
-        fresh = false
+    if e.pyramid_syn === nothing
+        _accumulate_both!(a1, a2, coeffs, e, range, F, R1, R2)
+        return nothing
     end
-    g == 0 || _flush_both!(a1, a2, e, g, Y1, Y2, R1, R2, F)
+    Y1, Y2 = e.groups[t], e.groups2[t]
+    for r in _group_runs(e, range)
+        P = e.pyramid_syn[e.items[first(r)].pyramid]
+        if _in_space(e, e.items[first(r)].pyramid)
+            _space_sum_both!(R1, R2, coeffs, e, r)
+            _add_masked!(a1, P, mul!(F, e.pfwd, R1))
+            _add_masked!(a2, P, mul!(F, e.pfwd, R2))
+        else
+            fill!(Y1, zero(eltype(Y1)))
+            fill!(Y2, zero(eltype(Y2)))
+            _accumulate_both!(Y1, Y2, coeffs, e, r, F, R1, R2)
+            _add_masked!(a1, P, Y1)
+            _add_masked!(a2, P, Y2)
+        end
+    end
     return nothing
 end
 
-function _flush_both!(a1, a2, e::MaskBankEngine, g::Int, Y1, Y2, R1, R2, F)
-    P = e.pyramid_syn[g]
-    if _in_space(e, g)
-        _add_masked!(a1, P, mul!(F, e.pfwd, R1))
-        _add_masked!(a2, P, mul!(F, e.pfwd, R2))
-    else
-        _add_masked!(a1, P, Y1)
-        _add_masked!(a2, P, Y2)
+# Y1, Y2 += the bank synthesis of both channels of the outputs `e.items[r]`.
+function _accumulate_both!(Y1, Y2, coeffs, e::MaskBankEngine, r, F, R1, R2)
+    for n in r
+        it = e.items[n]
+        out = mask_bank_subband(coeffs, it.index)
+        H = e.banks[it.bank].syn[it.channel]
+        _get_channel!(R1, out, 1)
+        mask_accumulate!(Y1, H, mul!(F, e.pfwd, R1))
+        _get_channel!(R2, out, 2)
+        mask_accumulate!(Y2, H, mul!(F, e.pfwd, R2))
     end
     return nothing
 end
@@ -824,7 +861,9 @@ function _mask_bank_batch(
             r, ra, rs = runs[end]
             next(p, q) = p[1] == q[1] && (p[1] == 0 || p[2] + length(r) == q[2])
             prev = items[last(r)]
-            if prev.pyramid == it.pyramid && kinds(prev) == kinds(it) && next(ra, a) && next(rs, s)
+            # A flat analysis need not cut at groups; the chunked synthesis does.
+            same = prev.pyramid == it.pyramid || (pyramid_ana === nothing && !synthesis)
+            if same && kinds(prev) == kinds(it) && next(ra, a) && next(rs, s)
                 runs[end] = (first(r):n, ra, rs)
                 continue
             end

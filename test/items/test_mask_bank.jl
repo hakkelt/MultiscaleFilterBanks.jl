@@ -36,6 +36,19 @@
         mask_bank_inverse!(y, coeffs, engine, threaded)
         @test y ≈ x
     end
+
+    # `tasks` caps the per-task buffers; the results do not depend on it.
+    one_task = MaskBankEngine(
+        [bank], items, X, plan_fft(x), plan_ifft(X); pyramid = MaskBank(ana, syn), lowpass = (coarse_ana, coarse_syn), tasks = 1
+    )
+    @test length(one_task.buffers) == 1
+    @test length(MaskBankEngine([bank], items, X, plan_fft(x), plan_ifft(X); pyramid = MaskBank(ana, syn), tasks = 10^6).buffers) ==
+        MultiscaleFilterBanks.n_tasks(X, length(items))
+    capped = ToyCoefficients([[similar(x) for _ in 1:2] for _ in 1:2], similar(x))
+    mask_bank_forward!(capped, x, one_task, true)
+    mask_bank_forward!(coeffs, x, engine, true)
+    @test capped.subbands == coeffs.subbands
+    @test_throws "tasks must be ≥ 1, got 0" MaskBankEngine([bank], items, X, plan_fft(x), plan_ifft(X); pyramid = MaskBank(ana, syn), tasks = 0)
 end
 
 @testitem "Mask-bank engine: folded scale and chunked analysis" tags = [:pyramid] begin

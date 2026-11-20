@@ -112,7 +112,9 @@ With `X̂` the input spectrum, output `(g, b, k)` is
 `ifft(banks[b].ana[k] · pyramid.ana[g] · X̂)` and the lowpass is
 `ifft(lowpass[1] · X̂)`; the synthesis sums the outputs back with the `syn` masks.
 [`mask_bank_forward!`](@ref) and [`mask_bank_inverse!`](@ref) run the engine.
-The constructor allocates one FFT buffer per task ([`n_tasks`](@ref)).
+The constructor allocates one FFT buffer per task: [`n_tasks`](@ref) tasks, or
+at most `tasks` when that keyword is given, which bounds the buffers' memory
+(and the threads a call uses) on a machine with many threads.
 
 Other keywords:
 - `split_complex`: `true` for complex data with plans of real data
@@ -182,8 +184,10 @@ function MaskBankEngine(
         pyramid::Union{MaskBank, Nothing} = nothing, groups::Union{AbstractVector, Nothing} = nothing,
         lowpass::Union{Tuple{Any, Any}, Nothing} = nothing, post = nothing, split_complex::Bool = false,
         pbwd = nothing, scale::Real = 1, planner = nothing, forward_planner = nothing,
-        output::Union{AbstractArray, Nothing} = nothing, chunk_samples::Int = DEFAULT_CHUNK_SAMPLES
+        output::Union{AbstractArray, Nothing} = nothing, chunk_samples::Int = DEFAULT_CHUNK_SAMPLES,
+        tasks::Union{Integer, Nothing} = nothing
     ) where {C <: AbstractArray, N}
+    tasks === nothing || tasks >= 1 || throw(ArgumentError("tasks must be ≥ 1, got $(tasks)"))
     pyramid === nothing || groups === nothing ||
         throw(ArgumentError("give `pyramid` or `groups`, not both: the pyramid's synthesis masks are the groups' masks"))
     pyramid_ana = pyramid === nothing ? nothing : pyramid.ana
@@ -207,7 +211,7 @@ function MaskBankEngine(
     planner === nothing || (pbwd !== nothing && output !== nothing) ||
         throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
     s = real(eltype(X))(pbwd === nothing ? 1 : scale)
-    nt = n_tasks(X, length(items))
+    nt = tasks === nothing ? n_tasks(X, length(items)) : min(Int(tasks), n_tasks(X, length(items)))
     gbufs = C[similar(X) for _ in 1:nt]
     rbufs = split_complex ? [similar(X, real(eltype(X)), size(pfwd)) for _ in 1:nt] : nothing
     chunked = planner !== nothing

@@ -116,7 +116,7 @@ end
 
 # Thread budget of these loops, registered with NestedThreading as the counted
 # pool `:multiscalefilterbanks` (`__init__`).  A caller's `@budgeted_threads` loop
-# or `with_restricted_threads` scope lowers it to 1 and the loops run serially,
+# or `with_threads_disabled` scope lowers it to 1 and the loops run serially,
 # the fastest option when nested.  A transform reads it once per call
 # (`loop_threaded`), so a budget changing mid-call cannot split the call.
 const _LOOP_THREADS = Threads.Atomic{Int}(1)
@@ -124,8 +124,8 @@ const _LOOP_THREADS = Threads.Atomic{Int}(1)
 _get_loop_threads() = _LOOP_THREADS[]
 _set_loop_threads(n::Integer) = (_LOOP_THREADS[] = max(1, Int(n)); nothing)
 
-_register_loop_pool() = NestedThreading.register_counted_pool!(
-    _get_loop_threads, _set_loop_threads; name = :multiscalefilterbanks
+_register_loop_pool() = NestedThreading.register_pool!(
+    :multiscalefilterbanks; get = _get_loop_threads, set = _set_loop_threads
 )
 
 """
@@ -133,7 +133,7 @@ _register_loop_pool() = NestedThreading.register_counted_pool!(
 
 Whether a call that asked to thread may: `threaded`, and no enclosing
 NestedThreading.jl restriction (a caller's `@budgeted_threads` loop or
-`with_restricted_threads` scope) has lowered this package's thread budget to one.
+`with_threads_disabled` scope) has lowered this package's thread budget to one.
 Read it once per transform call and pass the answer to every loop of the call.
 """
 loop_threaded(threaded::Bool) = threaded && _LOOP_THREADS[] > 1
@@ -217,11 +217,11 @@ threaded loop do not oversubscribe it.  Without FFTW loaded it just runs `f()`.
 """
 function with_fftw_threads end
 
-# `with_thread_budget` infers as `Any`, so the result goes through a `Ref` typed
+# `with_thread_limit` infers as `Any`, so the result goes through a `Ref` typed
 # by `f`'s inferred return type to keep the plans typed downstream.
 function with_fftw_threads(f::F, n::Integer) where {F}
     out = Ref{Base.promote_op(f)}()
-    NestedThreading.with_thread_budget(n; only = (:fftw,)) do
+    NestedThreading.with_thread_limit(n; only = (:fftw,)) do
         out[] = f()
         nothing
     end

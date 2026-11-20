@@ -64,8 +64,8 @@ end
     using NestedThreading
     @test loop_threaded(true) == (Threads.nthreads() > 1)
     @test loop_threaded(false) == false
-    @test with_restricted_threads(() -> loop_threaded(true)) == false
-    @test with_restricted_threads(() -> loop_threaded(true); only = (:fftw,)) == (Threads.nthreads() > 1)
+    @test with_threads_disabled(() -> loop_threaded(true)) == false
+    @test with_threads_disabled(() -> loop_threaded(true); only = (:fftw,)) == (Threads.nthreads() > 1)
     inside = zeros(Bool, 4)
     @budgeted_threads for b in 1:4
         inside[b] = loop_threaded(true)
@@ -96,6 +96,6 @@ end
     @test with_fftw_threads(() -> FFTW.get_num_threads(), 3) == 3
     @test FFTW.get_num_threads() == 1
     # An enclosing restriction wins over the request.
-    @test with_restricted_threads(() -> with_fftw_threads(() -> FFTW.get_num_threads(), 3)) == 1
+    @test with_threads_disabled(() -> with_fftw_threads(() -> FFTW.get_num_threads(), 3)) == 1
     @test FFTW.get_num_threads() == 1
 end

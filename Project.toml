@@ -3,6 +3,9 @@ uuid = "6efc46e8-ef8d-4233-93b5-7ad1cba20951"
 version = "0.2.0"
 authors = ["Tamás Hakkel"]
 
+[workspace]
+projects = ["test", "docs"]
+
 [deps]
 Compat = "34da2185-b29b-5c13-b0c7-acf172513d20"
 FastBroadcast = "7034ab61-46d4-4ed7-9d0f-46aef9175898"
@@ -10,13 +13,10 @@ LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 NestedThreading = "e10243f7-6390-482b-b557-80f41d32665c"
 Polyester = "f517fe37-dbe3-4b94-8317-1923a5111588"
 
-[workspace]
-projects = ["test", "docs"]
-
 [compat]
 Compat = "4.10"
 FastBroadcast = "1"
 LinearAlgebra = "1"
-NestedThreading = "0.1.5"
+NestedThreading = "0.2"
 Polyester = "0.7.19"
 julia = "1.10"

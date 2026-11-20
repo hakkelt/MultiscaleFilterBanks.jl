@@ -189,12 +189,14 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     partials2::Vector{C}        # the same engines: per task ≥ 2, channel 2's partial synthesis sum,
     groups2::Vector{C}          # and with group synthesis masks, per task channel 2's group sum
     space::SP                   # per group: whether its outputs are summed in space (`IdentityMask`), or `nothing`
-    sbufs::SBT                  # one-channel engines with such groups: per task a real array; else `nothing`
+    sbufs::SBT                  # one-channel engines with such groups: per task a real array; else empty
     tuning::TU                  # (planner, forward_planner, output) of the chunked paths, or `nothing`
     batch::BT                   # `_MaskBankBatch`: the analysis in chunks, or `nothing`
 end
 
-function MaskBankEngine(
+# Constant propagation of `split_complex` (and of the keywords' types) makes the
+# engine's type inferable for callers that pass it as a constant.
+Base.@constprop :aggressive function MaskBankEngine(
         banks::AbstractVector{<:MaskBank}, items::Vector{MaskItem{N}}, X::C, pfwd, pinv;
         pyramid::Union{MaskBank, Nothing} = nothing, groups::Union{AbstractVector, Nothing} = nothing,
         lowpass::Union{Tuple{Any, Any}, Nothing} = nothing, post = nothing, split_complex::Bool = false,
@@ -246,7 +248,7 @@ function MaskBankEngine(
         pfwd, pinv, something(pbwd, pinv), s, Ref(s), post, rbufs,
         X2, both ? [rbuf() for _ in 1:nt] : nothing,
         C[similar(X) for _ in 2:(both ? nt : 1)], C[similar(X) for _ in 1:(both && pyramid_syn !== nothing ? nt : 0)],
-        space, spaced && !split_complex ? [rbuf() for _ in 1:nt] : nothing, tuning, batch
+        space, [rbuf() for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch
     )
 end
 
@@ -648,7 +650,7 @@ _in_space(space::Vector{Bool}, g::Int) = space[g]
 
 # Task t's real array for the sums in space: its channel buffer when the engine
 # splits complex data, else its own one (`nothing` without such groups).
-_space_buffer(e::MaskBankEngine, t::Int) = e.rbufs !== nothing ? e.rbufs[t] : e.sbufs === nothing ? nothing : e.sbufs[t]
+_space_buffer(e::MaskBankEngine, t::Int) = e.rbufs !== nothing ? e.rbufs[t] : isempty(e.sbufs) ? nothing : e.sbufs[t]
 
 # S = channel c of A (`fresh`), else S += it.
 _sum_channel!(S, A, c::Int, fresh::Bool) =
@@ -656,14 +658,14 @@ _sum_channel!(S, A, c::Int, fresh::Bool) =
 
 # Per group, whether all its outputs have the synthesis mask `IdentityMask()`:
 # their spectra are then summed in space, one FFT per group and task; `nothing`
-# without group synthesis masks or such groups.
+# without group synthesis masks.
+_space_groups(items::Vector{<:MaskItem}, ::Nothing, banks::Vector) = nothing
+
 function _space_groups(items::Vector{<:MaskItem}, pyramid_syn, banks::Vector)
-    pyramid_syn === nothing && return nothing
     space = fill(true, length(pyramid_syn))
     for it in items
         banks[it.bank].syn[it.channel] isa IdentityMask || (space[it.pyramid] = false)
     end
-    any(space) || return nothing
     return space
 end
 

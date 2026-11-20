@@ -387,7 +387,7 @@ end
         items = [MaskItem((k,), k <= 2 ? 1 : k <= 4 ? 2 : 3, 1, k) for k in 1:n]
         build(; kw...) = MaskBankEngine([MaskBank(ana, syn)], items, similar(X), pf, pi; groups = S, lowpass = (L, L), kw...)
         re, se = build(), build(split_complex = true)
-        @test re.space == [true, false, true] && re.sbufs !== nothing && se.sbufs === nothing
+        @test re.space == [true, false, true] && !isempty(re.sbufs) && isempty(se.sbufs)
         coeffs(x) = LowCoefficients([zero(x) for _ in 1:n], zero(x))
         cr, ci, cz = coeffs(a), coeffs(b), coeffs(z)
         y, yb, w = zero(a), zero(b), zero(z)

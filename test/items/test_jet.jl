@@ -39,8 +39,8 @@ end
     @test_opt target_modules = (MultiscaleFilterBanks,) data_eltype(x)
     @test_opt target_modules = (MultiscaleFilterBanks,) filter_eltype(ComplexF32)
 
-    @test_call target_modules = (MultiscaleFilterBanks,) nsp_atrous_filters(CDF97, 2, Float64)
-    @test_opt target_modules = (MultiscaleFilterBanks,) nsp_atrous_filters(CDF97, 2, Float64)
+    @test_call target_modules = (MultiscaleFilterBanks,) nsp_atrous_filters(Float64, CDF97, 2)
+    @test_opt target_modules = (MultiscaleFilterBanks,) nsp_atrous_filters(Float64, CDF97, 2)
     @test_call target_modules = (MultiscaleFilterBanks,) nsp_responses(CDF97, 2, 16)
 
     out = zeros(Int, 4)

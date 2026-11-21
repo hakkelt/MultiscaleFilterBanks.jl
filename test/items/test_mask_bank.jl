@@ -119,6 +119,14 @@ end
             # the bandpass is fused into the chunks of groups of at most two
             @test [c.fused for c in engine.batch.chunks] == [true, true, false, false, false]
             @test length(engine.batch.stacks) == 2
+            # Items in any vector, a sample count of any integer type.
+            alt = MaskBankEngine(
+                deepcopy([bank1, bank2]), view(items, :), similar(X), plan_rfft(x), plan_irfft(X, dims[1]);
+                pyramid = MaskBank(ana, syn), lowpass = (ana[2], syn[2]), pbwd = plan_brfft(X, dims[1]), scale = 1 / N,
+                planner, output = x, chunk_samples = Int32(2 * length(X))
+            )
+            @test alt.items == items
+            @test [c.items for c in alt.batch.chunks] == [c.items for c in engine.batch.chunks]
         end
     end
     # The synthesis in the same chunks matches the synthesis one output at a time,

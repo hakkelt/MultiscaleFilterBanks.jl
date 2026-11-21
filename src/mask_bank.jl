@@ -209,11 +209,11 @@ end
 # Constant propagation of `split_complex` (and of the keywords' types) makes the
 # engine's type inferable for callers that pass it as a constant.
 Base.@constprop :aggressive function MaskBankEngine(
-        banks::AbstractVector{<:MaskBank}, items::Vector{MaskItem{N}}, X::C, pfwd, pinv;
+        banks::AbstractVector{<:MaskBank}, items::AbstractVector{MaskItem{N}}, X::C, pfwd, pinv;
         pyramid::Union{MaskBank, Nothing} = nothing, groups::Union{AbstractVector, Nothing} = nothing,
         lowpass::Union{Tuple{Any, Any}, Nothing} = nothing, post = nothing, split_complex::Bool = false,
         pbwd = nothing, scale::Real = 1, planner = nothing, forward_planner = nothing,
-        output::Union{AbstractArray, Nothing} = nothing, chunk_samples::Int = DEFAULT_CHUNK_SAMPLES,
+        output::Union{AbstractArray, Nothing} = nothing, chunk_samples::Integer = DEFAULT_CHUNK_SAMPLES,
         tasks::Union{Integer, Nothing} = nothing
     ) where {C <: AbstractArray, N}
     tasks === nothing || tasks >= 1 || throw(ArgumentError("tasks must be ≥ 1, got $(tasks)"))
@@ -223,6 +223,7 @@ Base.@constprop :aggressive function MaskBankEngine(
     pyramid_syn = pyramid === nothing ? groups : pyramid.syn
     coarse_ana, coarse_syn = something(lowpass, (nothing, nothing))
     banks = collect(banks)
+    items = convert(Vector{MaskItem{N}}, items)
     _check_items(items, pyramid_ana, pyramid_syn, banks)
     masks = Any[]
     pyramid_ana === nothing || append!(masks, pyramid_ana)
@@ -263,7 +264,7 @@ Base.@constprop :aggressive function MaskBankEngine(
     rbufs2 = both ? [rbuf() for _ in 1:nt] : split_complex ? [idle ? rbufs[2] : rbuf()] : nothing
     groups2 = both ? C[similar(X) for _ in 1:(pyramid_syn !== nothing ? nt : 0)] :
         split_complex ? C[idle ? gbufs[2] : similar(X)] : C[]
-    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, chunk_samples; split = split_complex, X2) : nothing
+    batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, Int(chunk_samples); split = split_complex, X2) : nothing
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
         C[similar(X) for _ in 1:nt], gbufs, partials,

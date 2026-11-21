@@ -21,6 +21,14 @@
     end
     @test n_tasks(zeros(2), 1) == 1
     @test n_tasks(zeros(2), 100) == Threads.nthreads()
+    # Any integer counts.
+    @test n_tasks(zeros(2), Int32(1)) == 1
+    seen = zeros(Int, 5)
+    foreach_chunk(Int32(5), UInt8(2)) do range, _
+        seen[range] .+= 1
+    end
+    @test all(==(1), seen)
+    @test chunked_sum!((a, r, _) -> (a .+= sum(r)), zeros(1), [zeros(1)], Int32(4)) == [10.0]
 end
 
 @testitem "foreach_chunk rethrows and stays threaded" tags = [:primitives] begin

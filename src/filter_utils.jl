@@ -1,5 +1,5 @@
 """
-    upsample_filter(h::AbstractVector, factor::Int) -> Vector
+    upsample_filter(h::AbstractVector, factor::Integer) -> Vector
 
 Insert `factor - 1` zeros between every tap of `h`.  If `h` has frequency
 response ``H(ω)``, the result has response ``H(\\text{factor}\\,ω)``.
@@ -37,7 +37,8 @@ julia> upsample_filter([1.0, 2.0, 3.0], 2)
    15(10):3089–3101, 2006.
    [doi:10.1109/TIP.2006.877507](https://doi.org/10.1109/TIP.2006.877507)
 """
-function upsample_filter(h::AbstractVector{T}, factor::Int)::Vector{T} where {T}
+function upsample_filter(h::AbstractVector{T}, factor::Integer)::Vector{T} where {T}
+    factor = Int(factor)
     factor >= 1 || throw(ArgumentError("factor must be ≥ 1"))
     factor == 1 && return copy(h)
     n = length(h)

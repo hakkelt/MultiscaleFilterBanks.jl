@@ -11,16 +11,18 @@
 const _NSP_SYNTH_SCALE = 0.5
 
 """
-    nsp_atrous_filters(fp::FilterPair, level, Tf) -> (h, g)
+    nsp_atrous_filters(Tf::Type, fp::FilterPair, level::Integer) -> (h, g)
+    nsp_atrous_filters(fp::FilterPair, level::Integer) -> (h, g)
 
 The à trous analysis and synthesis filters of nonsubsampled-pyramid level `level`
-in precision `Tf`: `fp.h` and `fp.g` upsampled by `2^(level - 1)`
+in precision `Tf` (default `eltype(fp)`): `fp.h` and `fp.g` upsampled by `2^(level - 1)`
 ([`upsample_filter`](@ref)), with the synthesis filter halved to unit DC gain.
 The pyramid does not decimate, so the gain of 2 that compensates the ×2
 upsampling of the decimated Laplacian pyramid must go.  Apply the pair along
 every axis.  `level` must be at least 1.
 """
-function nsp_atrous_filters(fp::FilterPair, level::Int, ::Type{Tf}) where {Tf}
+function nsp_atrous_filters(::Type{Tf}, fp::FilterPair, level::Integer) where {Tf}
+    level = Int(level)
     level >= 1 || throw(ArgumentError("the pyramid level must be ≥ 1, got $(level)"))
     factor = 2^(level - 1)
     h_up = upsample_filter(fp.h, factor)
@@ -29,6 +31,8 @@ function nsp_atrous_filters(fp::FilterPair, level::Int, ::Type{Tf}) where {Tf}
     g_j = Tf(_NSP_SYNTH_SCALE) .* (Tf === eltype(g_up) ? g_up : Tf.(g_up))
     return h_j, g_j
 end
+
+nsp_atrous_filters(fp::FilterPair, level::Integer) = nsp_atrous_filters(eltype(fp), fp, level)
 
 """
     centred_dtft(f, θ) -> Complex
@@ -57,12 +61,13 @@ the lowpass `Π_d a_d[J + 1]`, and their synthesis masks `Π_d s_d[j]`; with the
 `Σⱼ synthesis · analysis = 1` telescopes.  Each mask is a broadcast of per-axis
 vectors, never stored at full size.
 """
-function nsp_responses(fp::FilterPair, J::Int, n::Int; bins = 1:n)
+function nsp_responses(fp::FilterPair, J::Integer, n::Integer; bins = 1:n)
+    J, n = Int(J), Int(n)
     a = [ones(ComplexF64, length(bins))]
     s = [ones(ComplexF64, length(bins))]
     gh = Vector{ComplexF64}[]
     for j in 1:J
-        h, g = nsp_atrous_filters(fp, j, Float64)
+        h, g = nsp_atrous_filters(Float64, fp, j)
         H = [centred_dtft(h, 2π * (k - 1) / n) for k in bins]
         G = [centred_dtft(g, 2π * (k - 1) / n) for k in bins]
         push!(gh, G .* H)

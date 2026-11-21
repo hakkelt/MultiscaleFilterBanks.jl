@@ -52,6 +52,7 @@ end
     @test length(hu) == 5
     @test hu == [1.0, 0.0, 2.0, 0.0, 3.0]
     @test upsample_filter([1.0f0, 2.0f0], 3) == Float32[1, 0, 0, 2]
+    @test upsample_filter(h, Int32(2)) == hu
 end
 
 @testitem "upsample_filter invalid factor" tags = [:filters] begin

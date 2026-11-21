@@ -62,17 +62,17 @@ by the samples per output to pick a chunk length.
 const DEFAULT_CHUNK_SAMPLES = 2^21
 
 """
-    n_tasks(X::AbstractArray, n::Int) -> Int
+    n_tasks(X::AbstractArray, n::Integer) -> Int
 
 The number of tasks a loop over `n` independent FFTs on arrays like `X` splits
 into: one per Julia thread for an `Array`, one for any other array type (a device
 array, whose FFTs are already parallel), and never more than `n`.  Allocate one
 set of per-task buffers for each.
 """
-n_tasks(X::AbstractArray, n::Int) = max(1, min(_n_fft_tasks(X), n))
+n_tasks(X::AbstractArray, n::Integer) = max(1, min(_n_fft_tasks(X), Int(n)))
 
 """
-    foreach_chunk(f, n::Int, nt::Int; threaded::Bool = true)
+    foreach_chunk(f, n::Integer, nt::Integer; threaded::Bool = true)
 
 The threaded loop over independent work items, such as the FFTs of a filter
 bank's subbands.  Calls `f(range, t)` for each of `nt` contiguous, balanced chunks
@@ -94,7 +94,8 @@ function foreach_chunk end
 # An exception escaping a `@batch` body leaves Polyester's workers unusable (every
 # later `@batch` in the process silently runs serially), so the body catches it
 # and the first one is rethrown once all tasks are done.
-function foreach_chunk(f::F, n::Int, nt::Int; threaded::Bool = true) where {F}
+function foreach_chunk(f::F, n::Integer, nt::Integer; threaded::Bool = true) where {F}
+    n, nt = Int(n), Int(nt)
     if threaded && nt > 1
         failed = Ref{Any}(nothing)
         if _batch_safe()
@@ -157,14 +158,14 @@ end
 const _CHUNK_ERROR_LOCK = ReentrantLock()
 
 """
-    chunked_sum!(f, acc, partials, n::Int; threaded::Bool = true) -> acc
+    chunked_sum!(f, acc, partials, n::Integer; threaded::Bool = true) -> acc
 
 A sum over `1:n` split like [`foreach_chunk`](@ref) into `length(partials) + 1`
 tasks: `f(a, range, t)` adds the terms of its chunk into `a`, which is `acc` for
 the first task and the zeroed `partials[t - 1]` for the others.  The partials are
 then added into `acc` ([`add_partials!`](@ref)).
 """
-function chunked_sum!(f::F, acc::AbstractArray, partials::AbstractVector, n::Int; threaded::Bool = true) where {F}
+function chunked_sum!(f::F, acc::AbstractArray, partials::AbstractVector, n::Integer; threaded::Bool = true) where {F}
     nt = length(partials) + 1
     foreach_chunk(n, nt; threaded) do range, t
         a = t == 1 ? acc : fill!(partials[t - 1], zero(eltype(acc)))

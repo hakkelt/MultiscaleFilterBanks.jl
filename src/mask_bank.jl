@@ -83,7 +83,7 @@ MaskBank(ana::AbstractVector) = MaskBank(ana, ana)
 Base.length(b::MaskBank) = length(b.ana)
 
 """
-    MaskBankEngine(banks, items, X, pfwd, pinv; pyramid, groups, lowpass, kwargs...)
+    MaskBankEngine(banks, items, X; pfwd, pinv, pyramid, groups, lowpass, kwargs...)
 
 The precomputed masks, FFT plans and buffers of a nonsubsampled pyramid followed by
 nonsubsampled directional banks, all on one DFT grid (the `rfft` half-space for
@@ -92,8 +92,8 @@ real data), in any dimension.
 - `banks`: the directional banks, a vector of [`MaskBank`](@ref)s.
 - `items`: every output as a [`MaskItem`](@ref), with the items of one pyramid
   mask (or group) consecutive.
-- `X`: the spectrum buffer; `pfwd` / `pinv`: single-threaded plans from data to
-  spectrum and back.
+- `X`: the spectrum buffer.
+- `pfwd`, `pinv` (required): single-threaded plans from data to spectrum and back.
 - `pyramid`: a [`MaskBank`](@ref) of the analysis and synthesis masks of the
   pyramid bandpasses, channel `g` for the items whose `pyramid` is `g`; or
   `nothing` (the default): the bank masks then apply to the input spectrum
@@ -210,8 +210,8 @@ end
 # Constant propagation of `split_complex` (and of the keywords' types) makes the
 # engine's type inferable for callers that pass it as a constant.
 Base.@constprop :aggressive function MaskBankEngine(
-        banks::AbstractVector{<:MaskBank}, items::AbstractVector{MaskItem{N}}, X::C, pfwd, pinv;
-        pyramid::Union{MaskBank, Nothing} = nothing, groups::Union{AbstractVector, Nothing} = nothing,
+        banks::AbstractVector{<:MaskBank}, items::AbstractVector{MaskItem{N}}, X::C;
+        pfwd, pinv, pyramid::Union{MaskBank, Nothing} = nothing, groups::Union{AbstractVector, Nothing} = nothing,
         lowpass::Union{Tuple{Any, Any}, Nothing} = nothing, post = nothing, split_complex::Bool = false,
         pbwd = nothing, scale::Real = 1, planner = nothing, forward_planner = nothing,
         output::Union{AbstractArray, Nothing} = nothing, chunk_samples::Integer = DEFAULT_CHUNK_SAMPLES,

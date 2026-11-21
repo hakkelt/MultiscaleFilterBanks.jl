@@ -1,8 +1,8 @@
 # Masks on the DFT grid of the mask-bank engine.  The engine reaches a mask only
 # through `mask_apply!`, `mask_accumulate!` and `mask_scale!`, so a mask is
 # anything with methods for them: a dense array (any `AbstractArray` the size of
-# the grid), a `SparseMask` stored on its support, or a `ProductMask` of factors
-# that broadcast over the grid.  The last two hold masks whose dense arrays would
+# the grid), a `SparseMask` stored on its support, a `ProductMask` of factors
+# that broadcast over the grid, or the `IdentityMask`.  The last two hold masks whose dense arrays would
 # not fit in memory: band-limited masks with small supports, and separable or
 # partly separable masks in 3-D.
 
@@ -94,8 +94,10 @@ function mask_accumulate! end
     mask_scale!(A, M[, s]) -> A
 
 `A = M · A` on the grid for the mask `M`, or `A = s · M · A` with the scalar
-`s`: a dense array or a [`ProductMask`](@ref) (the post-factor of a
-[`MaskBankEngine`](@ref)'s synthesis).
+`s`; zero off the support of a [`SparseMask`](@ref), for which it allocates a
+vector the size of the support (a [`MaskBankEngine`](@ref) whose post-factor is
+a `SparseMask` applies it through one of its buffers instead).  This is how the
+engine applies the post-factor of its synthesis.
 """
 function mask_scale! end
 
@@ -113,6 +115,8 @@ mask_apply!(Z, ::IdentityMask, X) = (@.. Z = X; Z)
 mask_apply!(Z, ::IdentityMask, X, s) = (@.. Z = s * X; Z)
 mask_accumulate!(A, ::IdentityMask, F) = (@.. A += F; A)
 mask_accumulate!(A, ::IdentityMask, F, s) = (@.. A += s * F; A)
+mask_scale!(A, ::IdentityMask) = A
+mask_scale!(A, ::IdentityMask, s) = (@.. A = s * A; A)
 
 # Product masks: Base's broadcast, which expands the singleton axes.
 mask_apply!(Z, M::ProductMask, X) = (Z .= (*).(M.factors...) .* X; Z)
@@ -137,6 +141,18 @@ mask_accumulate!(A, M::SparseMask, F) = mask_accumulate!(A, M, F, true)
 function mask_accumulate!(A, M::SparseMask, F, s)
     _check_grid(M, A, F)
     _scatter_add!(A, M, F, s)
+    return A
+end
+
+mask_scale!(A, M::SparseMask) = mask_scale!(A, M, true)
+
+# The support's values are kept aside while A is zeroed.  The views are unchecked
+# for the reason given at `_gather!` below.
+function mask_scale!(A, M::SparseMask, s)
+    _check_grid(M, A, A)
+    v = @inbounds (s .* M.val) .* view(vec(A), M.idx)
+    fill!(A, zero(eltype(A)))
+    @inbounds view(vec(A), M.idx) .= v
     return A
 end
 

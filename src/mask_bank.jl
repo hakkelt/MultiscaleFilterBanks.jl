@@ -139,7 +139,8 @@ Other keywords:
   buffer and real buffer: those of task 2 when the engine has two tasks or
   more, else three more arrays.  The chunked paths plan from stacks of real
   outputs (`R` below is real).
-- `post`: a mask (dense or [`ProductMask`](@ref)) multiplying the synthesis sum
+- `post`: a mask with a [`mask_scale!`](@ref) method (dense, [`SparseMask`](@ref),
+  [`ProductMask`](@ref) or [`IdentityMask`](@ref)) multiplying the synthesis sum
   before its inverse FFT, or `nothing` (the default) for none.  With analysis
   masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
   synthesis invert the analysis (the canonical dual frame).
@@ -237,7 +238,7 @@ Base.@constprop :aggressive function MaskBankEngine(
         _fits_grid(M, X) || throw(DimensionMismatch("a mask does not fit the grid of size $(size(X)): $(summary(M))"))
     end
     post === nothing || (_fits_grid(post, X) && applicable(mask_scale!, X, post)) ||
-        throw(ArgumentError("the post-factor must be a dense array or a ProductMask on the grid of size $(size(X))"))
+        throw(ArgumentError("the post-factor must be a mask with a mask_scale! method on the grid of size $(size(X))"))
     planner === nothing || (pbwd !== nothing && output !== nothing) ||
         throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
     s = real(eltype(X))(pbwd === nothing ? 1 : scale)
@@ -853,6 +854,14 @@ end
 
 _post!(acc, ::Nothing, e::MaskBankEngine) = acc
 _post!(acc, post, e::MaskBankEngine) = e.fold ? mask_scale!(acc, post, e.sbox[]) : mask_scale!(acc, post)
+
+# A sparse post-factor goes through buffer 1, idle once the lowpass is loaded:
+# `mask_scale!` would allocate for it.
+function _post!(acc, post::SparseMask, e::MaskBankEngine)
+    Z = e.buffers[1]
+    e.fold ? mask_apply!(Z, post, acc, e.sbox[]) : mask_apply!(Z, post, acc)
+    return copyto!(acc, Z)
+end
 
 # ── Chunked analysis and synthesis ───────────────────────────────────────────
 

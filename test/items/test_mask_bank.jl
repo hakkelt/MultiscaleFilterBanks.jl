@@ -162,7 +162,7 @@ end
 end
 
 @testitem "Mask-bank engine: sparse and product masks, post-factor" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask,
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, IdentityMask,
         mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
     using FFTW, Random
     # Allocations of the call alone (a keyword call from global scope allocates its
@@ -195,9 +195,9 @@ end
         # One pyramid mask of ones and a zero lowpass: the synthesis sum is
         # Σₖ Aₖ² X, which the post-factor 1 / Σₖ Aₖ² undoes.
         post = 1 ./ sum(m .^ 2 for m in dense)
-        engine(masks; post = post) = MaskBankEngine(
+        engine(masks; post = post, kw...) = MaskBankEngine(
             [MaskBank(masks)], items, similar(X), plan_fft(x), plan_ifft(X);
-            pyramid = MaskBank([ones_]), lowpass = (zeros(rd), zeros(rd)), post
+            pyramid = MaskBank([ones_]), lowpass = (zeros(rd), zeros(rd)), post, kw...
         )
         ref = engine(dense)
         mixed = engine(kinds)
@@ -215,6 +215,23 @@ end
         y = zero(x)
         mask_bank_inverse!(y, c, engine(kinds; post = ProductMask(post)); threaded = false)
         @test y ≈ x
+        # A sparse post-factor matches its dense array, with the inverse FFT's
+        # scale folded into it or not; the identity matches no post-factor.
+        holed = post .* (rand(rng, rd...) .< 0.5)
+        for kw in ((;), (; pbwd = plan_bfft(X), scale = 1 / length(x)))
+            e_sparse = engine(kinds; post = sparse(holed), kw...)
+            e_dense = engine(kinds; post = holed, kw...)
+            @test e_sparse.fold == e_dense.fold == !isempty(kw)
+            ys, yd = zero(x), zero(x)
+            mask_bank_inverse!(ys, c, e_sparse; threaded = false)
+            mask_bank_inverse!(yd, c, e_dense; threaded = false)
+            @test ys ≈ yd
+            @test _allocs(mask_bank_inverse!, ys, c, e_sparse; threaded = false) == 0
+            yi, yn = zero(x), zero(x)
+            mask_bank_inverse!(yi, c, engine(kinds; post = IdentityMask(), kw...); threaded = false)
+            mask_bank_inverse!(yn, c, engine(kinds; post = nothing, kw...); threaded = false)
+            @test yi ≈ yn
+        end
         # No allocations on the sparse and product paths.
         y = zero(x)
         mask_bank_forward!(c, x, mixed; threaded = false)
@@ -225,7 +242,7 @@ end
 end
 
 @testitem "Mask kinds: checks" tags = [:pyramid] begin
-    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, mask_apply!, mask_accumulate!
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask, IdentityMask, mask_apply!, mask_accumulate!, mask_scale!
     using FFTW
     @test_throws "must lie in the grid" SparseMask((4, 3), [1, 13], [1.0, 2.0])
     @test_throws "must be distinct" SparseMask((4, 3), [2, 2], [1.0, 2.0])
@@ -272,7 +289,21 @@ end
     @test_throws "does not fit the grid" build(ones(rd .+ 1))
     @test_throws "does not fit the grid" build(SparseMask(rd .+ 1, [1], [1.0]))
     @test_throws "does not fit the grid" build(ProductMask(ones(rd[1] + 1)))
-    @test_throws "post-factor" build(one_; post = SparseMask(rd, [1], [1.0]))
+    # A mask kind without `mask_scale!` cannot be the post-factor.
+    struct ApplyOnly end
+    MultiscaleFilterBanks.mask_apply!(Z, ::ApplyOnly, X) = copyto!(Z, X)
+    @test_throws "post-factor must be a mask with a mask_scale! method" build(one_; post = ApplyOnly())
+    @test build(one_; post = SparseMask(rd, [1], [1.0])).post isa SparseMask
+    # mask_scale! of a sparse mask and of the identity, against dense arrays.
+    S = SparseMask((4, 3), [2, 7, 12], [0.5, 2.0, -1.0])
+    D = zeros(4, 3)
+    D[[2, 7, 12]] = [0.5, 2.0, -1.0]
+    A0 = reshape(complex.(1.0:12.0, 1.0), 4, 3)
+    @test mask_scale!(copy(A0), S) == D .* A0
+    @test mask_scale!(copy(A0), S, 3) == 3 .* D .* A0
+    @test mask_scale!(copy(A0), IdentityMask()) == A0
+    @test mask_scale!(copy(A0), IdentityMask(), 3) == 3 .* A0
+    @test_throws DimensionMismatch mask_scale!(zeros(3, 4), S)
     # The chunked analysis needs dense pyramid masks; with a sparse one the
     # engine runs one output at a time.
     e = MaskBankEngine(

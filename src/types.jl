@@ -34,6 +34,8 @@ struct ReadOnlyTaps{T} <: AbstractVector{T}
     ReadOnlyTaps{T}(v::AbstractVector) where {T} = new{T}(Vector{T}(v))
 end
 
+ReadOnlyTaps(v::AbstractVector) = ReadOnlyTaps{eltype(v)}(v)
+
 Base.size(t::ReadOnlyTaps) = size(t.data)
 Base.IndexStyle(::Type{<:ReadOnlyTaps}) = IndexLinear()
 Base.@propagate_inbounds Base.getindex(t::ReadOnlyTaps, i::Int) = t.data[i]

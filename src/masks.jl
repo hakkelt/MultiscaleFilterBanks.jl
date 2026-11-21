@@ -10,8 +10,10 @@
     SparseMask(dims, idx, val)
 
 A mask on a grid of size `dims` that is zero off its support: the values `val`
-at the linear indices `idx` (distinct, within the grid).  `idx` and `val` may
-be device arrays; the indices are checked once, here.
+at the linear indices `idx` (distinct, within the grid); `dims` is a tuple of
+integers.  `idx` and `val` may be device arrays; the indices are checked once,
+here.  `SparseMask{N, I, V}(dims, idx, val)` converts the arguments to those
+types.
 
 A [`MaskBankEngine`](@ref) applies it as a gather and a scatter over the
 support, so a mask with a small support costs memory and time in proportion to
@@ -21,16 +23,21 @@ struct SparseMask{N, I <: AbstractVector{<:Integer}, V <: AbstractVector{<:Numbe
     dims::NTuple{N, Int}
     idx::I
     val::V
-    function SparseMask(dims::Dims{N}, idx::AbstractVector{<:Integer}, val::AbstractVector{<:Number}) where {N}
+    function SparseMask{N, I, V}(dims, idx, val) where {N, I <: AbstractVector{<:Integer}, V <: AbstractVector{<:Number}}
+        length(dims) == N || throw(DimensionMismatch("a SparseMask{$(N)} needs $(N) grid sizes, got $(dims)"))
+        dims = NTuple{N, Int}(dims)
         length(idx) == length(val) ||
             throw(DimensionMismatch("a SparseMask needs a value per index: $(length(idx)) indices, $(length(val)) values"))
         host = idx isa Array ? idx : Array(idx)
         all(i -> 1 <= i <= prod(dims), host) ||
             throw(ArgumentError("the indices of a SparseMask must lie in the grid of size $(dims)"))
         allunique(host) || throw(ArgumentError("the indices of a SparseMask must be distinct"))
-        return new{N, typeof(idx), typeof(val)}(dims, idx, val)
+        return new{N, I, V}(dims, idx, val)
     end
 end
+
+SparseMask(dims::Tuple{Vararg{Integer, N}}, idx::AbstractVector{<:Integer}, val::AbstractVector{<:Number}) where {N} =
+    SparseMask{N, typeof(idx), typeof(val)}(dims, idx, val)
 
 Base.size(M::SparseMask) = M.dims
 

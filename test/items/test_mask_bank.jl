@@ -222,6 +222,25 @@ end
     @test_throws "must lie in the grid" SparseMask((4, 3), [1, 13], [1.0, 2.0])
     @test_throws "must be distinct" SparseMask((4, 3), [2, 2], [1.0, 2.0])
     @test_throws DimensionMismatch SparseMask((4, 3), [1, 2], [1.0])
+    # Every constructor form validates and gives the same mask.
+    T = SparseMask{2, Vector{Int}, Vector{Float64}}
+    @test_throws "must lie in the grid" T((4, 3), [1, 13], [1.0, 2.0])
+    @test_throws "must be distinct" T((4, 3), [2, 2], [1.0, 2.0])
+    @test_throws DimensionMismatch T((4, 3), [1, 2], [1.0])
+    @test_throws "must lie in the grid" SparseMask((Int32(4), 3), Int32[1, 13], [1.0, 2.0])
+    for M2 in (SparseMask((Int32(4), Int32(3)), Int32[2, 7], [0.5, 2.0]), T((Int32(4), 3), Int32[2, 7], Float32[0.5, 2.0]))
+        @test M2.dims === (4, 3)
+        @test M2.idx == [2, 7] && M2.val == [0.5, 2.0]
+    end
+    @test T((4, 3), Int32[2, 7], Float32[0.5, 2.0]) isa T
+    @test_throws "needs 3 grid sizes" SparseMask{3, Vector{Int}, Vector{Float64}}((4, 3), [1], [1.0])
+    m1, m2 = ones(2, 2), zeros(2, 2)
+    B = MaskBank{Vector{Matrix{Float64}}, Vector{Matrix{Float64}}}([m1, m2], [m2, m1])
+    @test B.ana == MaskBank([m1, m2], [m2, m1]).ana && B.syn == [m2, m1]
+    @test MaskBank{Vector{Any}, Vector{Any}}([m1], [m2]).ana isa Vector{Any}
+    @test MaskBank([m1]).syn == [m1]
+    @test_throws "a synthesis mask per analysis mask" MaskBank([m1, m2], [m1])
+    @test_throws "a synthesis mask per analysis mask" MaskBank{Vector{Matrix{Float64}}, Vector{Matrix{Float64}}}([m1, m2], [m1])
     M = SparseMask((4, 3), [2, 7], [0.5, 2.0])
     X = reshape(complex.(1.0:12.0), 4, 3)
     Z = fill(1.0im, 4, 3)

@@ -70,13 +70,14 @@ pyramid bandpass.
 struct MaskBank{A <: AbstractVector, S <: AbstractVector}
     ana::A
     syn::S
-    function MaskBank(ana::AbstractVector, syn::AbstractVector)
+    function MaskBank{A, S}(ana, syn) where {A <: AbstractVector, S <: AbstractVector}
         length(ana) == length(syn) ||
             throw(DimensionMismatch("a MaskBank needs a synthesis mask per analysis mask: $(length(ana)) and $(length(syn))"))
-        return new{typeof(ana), typeof(syn)}(ana, syn)
+        return new{A, S}(ana, syn)
     end
 end
 
+MaskBank(ana::AbstractVector, syn::AbstractVector) = MaskBank{typeof(ana), typeof(syn)}(ana, syn)
 MaskBank(ana::AbstractVector) = MaskBank(ana, ana)
 
 Base.length(b::MaskBank) = length(b.ana)

@@ -36,6 +36,8 @@ end
     h[1] = 0.0
     @test c.h == [0.5, 1.0, 0.5]
     @test c.h isa ReadOnlyTaps{Float64}
+    @test ReadOnlyTaps([1, 2]) isa ReadOnlyTaps{Int}
+    @test ReadOnlyTaps([0.5, 1.0]) == ReadOnlyTaps{Float64}([0.5, 1.0]) == ReadOnlyTaps{Float64}(Float32[0.5, 1.0])
     @test_throws "read-only" CDF97.h[1] = 0.0
     @test_throws ArgumentError c.g[2] = 0.0
     @test copy(CDF97.h) isa Vector{Float64}

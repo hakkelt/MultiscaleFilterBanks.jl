@@ -37,13 +37,13 @@ end
 
 @testitem "nsp_responses: DTFTs of the à trous pairs, telescoping to 1" tags = [:pyramid] begin
     using MultiscaleFilterBanks: CDF97
-    using MultiscaleFilterBanks: nsp_responses, nsp_atrous_filters, centred_dtft
+    using MultiscaleFilterBanks: nsp_responses, nsp_atrous_filters, centered_dtft
     n, J = 24, 3
     a, gh, s = nsp_responses(CDF97, J, n)
     @test length(a) == length(s) == J + 1
     @test length(gh) == J
-    # The response of a centred periodic convolution: compare with a DFT of the
-    # filter wrapped onto the grid with its centre tap at index 1.
+    # The response of a centered periodic convolution: compare with a DFT of the
+    # filter wrapped onto the grid with its center tap at index 1.
     h, g = nsp_atrous_filters(Float64, CDF97, 2)
     c = (length(h) + 1) ÷ 2
     w = zeros(n)
@@ -62,5 +62,5 @@ end
     # A subset of bins is the same responses, restricted.
     ar, _, _ = nsp_responses(CDF97, J, n; bins = 1:(n ÷ 2 + 1))
     @test ar[J + 1] == a[J + 1][1:(n ÷ 2 + 1)]
-    @test centred_dtft([0.0, 1.0, 0.0], 0.7) ≈ 1.0
+    @test centered_dtft([0.0, 1.0, 0.0], 0.7) ≈ 1.0
 end

@@ -69,13 +69,13 @@ for volumes, it belongs downstream.
   with `==`; Contourlets' direct-convolution paths hold it to rounding. Any
   change to `data_eltype` / `filter_eltype` breaks that invariant silently.
 - **`clamp_idx` takes the boundary mode as `Val{B}`**, never a runtime `Symbol`;
-  the callers rely on full specialisation with no per-sample dispatch.
+  the callers rely on full specialization with no per-sample dispatch.
 - **`nsp_atrous_filters` carries the `0.5` synthesis rescale.** The biorthogonal
   synthesis `g` has DC gain 2 to compensate the ×2 upsampling of the *decimated*
   Laplacian pyramid; the nonsubsampled pyramid does no decimation, so `g` is
   rescaled per axis. Both the 2-D and the 3-D pyramid call this and depend on the
   rescale being applied exactly once. It is the only helper here with real
-  behavioural coupling to downstream numerics — changing it changes reconstruction
+  behavioral coupling to downstream numerics — changing it changes reconstruction
   in both packages.
 - **Formatting.** Runic is mandatory — run `runic src/` before committing, then
   ReLint:

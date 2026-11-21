@@ -85,7 +85,7 @@ function mask_apply! end
 
 `A += M · F` on the grid for the mask `M`, or `A += s · M · F` with the scalar
 `s`; see [`mask_apply!`](@ref).  A [`MaskBankEngine`](@ref) whose synthesis
-masks all have the method with `s` folds the normalisation of the inverse
+masks all have the method with `s` folds the normalization of the inverse
 FFT into them; without it the engine scales in a pass of its own.
 """
 function mask_accumulate! end
@@ -103,7 +103,7 @@ function mask_scale! end
 
 # Dense masks.  The products are `@..` (FastBroadcast): Base's broadcast checks
 # every axis for a singleton at run time, which keeps these same-size products
-# from vectorising.  Device arrays fall back to Base's broadcast.
+# from vectorizing.  Device arrays fall back to Base's broadcast.
 mask_apply!(Z, M::AbstractArray, X) = (@.. Z = M * X; Z)
 mask_apply!(Z, M::AbstractArray, X, s) = (@.. Z = s * M * X; Z)
 mask_accumulate!(A, M::AbstractArray, F) = (@.. A += M * F; A)
@@ -180,7 +180,7 @@ end
 
 # On a device, one broadcast over indexed views.  The views skip their bounds
 # check, which on a device reduces the index array and reads the result back, a
-# synchronisation per mask: the indices were checked against the grid when the
+# synchronization per mask: the indices were checked against the grid when the
 # mask was built, and the arrays against the grid above.
 function _gather!(Z, M::SparseMask, X, s)
     @inbounds view(vec(Z), M.idx) .= (s .* M.val) .* view(vec(X), M.idx)

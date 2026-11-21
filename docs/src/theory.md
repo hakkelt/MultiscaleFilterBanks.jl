@@ -15,8 +15,8 @@ The examples on this page use Plots.jl and FFTW.jl besides this package:
 using MultiscaleFilterBanks: FilterPair, CDF97, upsample_filter
 using Plots, FFTW
 
-# Frequency response of a filter whose centre tap sits at (length + 1) ÷ 2,
-# i.e. of the centred convolution the pyramids apply.
+# Frequency response of a filter whose center tap sits at (length + 1) ÷ 2,
+# i.e. of the centered convolution the pyramids apply.
 dtft(f, θ) = sum(f[l] * cis(-θ * (l - (length(f) + 1) ÷ 2)) for l in eachindex(f))
 ω = range(0, π; length = 512)
 πticks = ([0, π / 4, π / 2, 3π / 4, π], ["0", "π/4", "π/2", "3π/4", "π"])

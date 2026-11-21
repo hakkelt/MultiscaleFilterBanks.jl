@@ -35,13 +35,13 @@ end
 nsp_atrous_filters(fp::FilterPair, level::Integer) = nsp_atrous_filters(eltype(fp), fp, level)
 
 """
-    centred_dtft(f, θ) -> Complex
+    centered_dtft(f, θ) -> Complex
 
-The discrete-time Fourier transform at `θ` of the filter `f` with its centre tap at
-`(length(f) + 1) ÷ 2`: the frequency response of the centred convolution the
+The discrete-time Fourier transform at `θ` of the filter `f` with its center tap at
+`(length(f) + 1) ÷ 2`: the frequency response of the centered convolution the
 pyramids apply.
 """
-function centred_dtft(f::AbstractVector, θ::Real)
+function centered_dtft(f::AbstractVector, θ::Real)
     c = (length(f) + 1) ÷ 2
     return sum(f[l] * cis(-θ * (l - c)) for l in eachindex(f))
 end
@@ -68,8 +68,8 @@ function nsp_responses(fp::FilterPair, J::Integer, n::Integer; bins = 1:n)
     gh = Vector{ComplexF64}[]
     for j in 1:J
         h, g = nsp_atrous_filters(Float64, fp, j)
-        H = [centred_dtft(h, 2π * (k - 1) / n) for k in bins]
-        G = [centred_dtft(g, 2π * (k - 1) / n) for k in bins]
+        H = [centered_dtft(h, 2π * (k - 1) / n) for k in bins]
+        G = [centered_dtft(g, 2π * (k - 1) / n) for k in bins]
         push!(gh, G .* H)
         push!(a, a[end] .* H)
         push!(s, s[end] .* G)

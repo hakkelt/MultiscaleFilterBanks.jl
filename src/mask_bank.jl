@@ -17,10 +17,10 @@
 # Every mask goes through `mask_apply!` / `mask_accumulate!` (`masks.jl`), so the
 # pyramid, coarse and bank masks may each be dense, sparse or a product.  An
 # optional post-factor multiplies the synthesis sum once before its inverse FFT
-# (the normalisation of a dual frame).
+# (the normalization of a dual frame).
 #
 # The 1/N of the inverse FFT can ride on the bandpass and lowpass products
-# (`pbwd`, `scale`): a normalised inverse plan scales in a pass of its own, which
+# (`pbwd`, `scale`): a normalized inverse plan scales in a pass of its own, which
 # on a device is a kernel per subband.  The synthesis takes it in its
 # post-factor, or else in each term of its sum, where those masks have the
 # scaled methods (`mask_scale!(A, M, s)`, `mask_accumulate!(A, M, F, s)`).
@@ -144,8 +144,8 @@ Other keywords:
   before its inverse FFT, or `nothing` (the default) for none.  With analysis
   masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
   synthesis invert the analysis (the canonical dual frame).
-- `pbwd`, `scale`: an unnormalised inverse plan (`plan_brfft`, `plan_bfft`) and
-  its normalisation `1 / N` (`N` the number of data samples); the analysis then
+- `pbwd`, `scale`: an unnormalized inverse plan (`plan_brfft`, `plan_bfft`) and
+  its normalization `1 / N` (`N` the number of data samples); the analysis then
   folds `scale` into its masked products instead of calling `pinv`, which saves
   a pass per output.  The synthesis folds it into the post-factor, or without
   one into every mask whose terms add to its sum (the bank synthesis masks,
@@ -154,7 +154,7 @@ Other keywords:
   method with a scale ([`mask_scale!`](@ref), [`mask_accumulate!`](@ref));
   else it ends with `pinv`.
 - `planner`, `output`: analysis in chunks of outputs, for devices (needs `pbwd`).
-  `planner(B, R)` returns the unnormalised plan `pbwd` would be for a stack `B`
+  `planner(B, R)` returns the unnormalized plan `pbwd` would be for a stack `B`
   of spectra like `X` to a stack `R` of outputs like the array `output`, both
   with the chunk's outputs along a trailing axis.  The plan is also applied to
   slices of `mask_bank_storage(coeffs)`, which need not share `R`'s memory
@@ -173,7 +173,7 @@ Other keywords:
   `mask_bank_storage(coeffs)`).  The chunk's spectra are masked and summed in
   one broadcast (dense masks), a scatter-add per layer of distinct grid points
   (sparse masks) or a product per output; none allocates.  The engine stacks
-  dense synthesis masks with the analysis masks.  [`tune_mask_bank`](@ref)
+  dense synthesis masks with the analysis masks.  [`mask_bank_tune`](@ref)
   measures the best chunk length on the device.
   Leave `planner` unset for host arrays, where the threaded loop over outputs
   is faster.
@@ -191,7 +191,7 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     partials::Vector{C}         # per task ≥ 2: partial synthesis sum
     pfwd::P                     # single-threaded plans between data and spectrum
     pinv::Q
-    pbwd::R                     # the analysis' inverse plan, normalised by `scale`
+    pbwd::R                     # the analysis' inverse plan, normalized by `scale`
     scale::S
     sbox::SB                    # `scale`, boxed once (a `Ref`)
     fold::Bool                  # the synthesis folds `scale` into its masks and ends with `pbwd`
@@ -381,7 +381,7 @@ function is_last_axis_slice(storage::AbstractArray, A::AbstractArray, i::Integer
     return pointer(A) == pointer(storage, (i - 1) * prod(lead) + 1)
 end
 
-# A view of `storage` that is its slice i, recognised without `pointer`, which
+# A view of `storage` that is its slice i, recognized without `pointer`, which
 # on a device array costs a stream query.
 _is_slice_view(storage, A::SubArray, i) =
     parent(A) === storage && parentindices(A) == parentindices(selectdim(storage, ndims(storage), i))
@@ -569,7 +569,7 @@ function _finish!(x, e::MaskBankEngine, rbufs::Vector, c::Int, acc)
     return _set_channel!(x, R, c)
 end
 
-# The synthesis' inverse FFT: unnormalised where the masks took its scale.
+# The synthesis' inverse FFT: unnormalized where the masks took its scale.
 _inverse_fft!(R, e::MaskBankEngine, acc) = e.fold ? mul!(R, e.pbwd, acc) : mul!(R, e.pinv, acc)
 
 # The scale of each term added to the synthesis sum: `e.sbox` where the engine
@@ -1157,7 +1157,7 @@ function _chunk_apply!(bt, ch, M::_SparseChunk, src::AbstractVector, grid, sbox)
     fill!(bt.Bm[ch.plan], zero(eltype(bt.Bv)))
     # Unchecked: the supports lie in the grid (`SparseMask`) and their offsets
     # in the stack by construction; a checked indexed view on a device reduces
-    # the index array and reads the result back, a synchronisation per chunk.
+    # the index array and reads the result back, a synchronization per chunk.
     @inbounds view(bt.Bv, M.src) .= (s .* M.val) .* view(src, M.pts)
     return nothing
 end
@@ -1263,7 +1263,7 @@ end
 const _TUNE_MAX_SAMPLES = 2^23
 
 """
-    tune_mask_bank(e::MaskBankEngine, coeffs, x) -> MaskBankEngine
+    mask_bank_tune(e::MaskBankEngine, coeffs, x) -> MaskBankEngine
 
 The engine `e`, with the chunk length of its chunked paths measured fastest on
 this device; `e` itself if it was built without a `planner` (a host engine,
@@ -1276,7 +1276,7 @@ keeps the current setting unless another is 5 % faster.  Meanwhile it
 holds the stacks of one more chunk length.  The returned engine shares its
 banks with `e`; use it in place of `e`.
 """
-function tune_mask_bank(e::MaskBankEngine, coeffs, x::AbstractArray)
+function mask_bank_tune(e::MaskBankEngine, coeffs, x::AbstractArray)
     e.tuning === nothing && return e
     planner, forward_planner, output = e.tuning
     L = length(e.X)

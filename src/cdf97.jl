@@ -3,9 +3,9 @@
 
 The Cohen–Daubechies–Feauveau 9/7 biorthogonal filter pair [1], the irreversible
 wavelet filter of JPEG 2000 Part 1 [3], introduced for image coding by Antonini et
-al. [2].  The 9-tap analysis low-pass `h` is normalised to unit DC gain, the 7-tap
+al. [2].  The 9-tap analysis low-pass `h` is normalized to unit DC gain, the 7-tap
 synthesis low-pass `g` to DC gain 2, which compensates the ×2 upsampling of the
-Laplacian pyramid's synthesis step.  Both are symmetric, centred at taps 5 and 4.  Like every pair, it is read-only
+Laplacian pyramid's synthesis step.  Both are symmetric, centered at taps 5 and 4.  Like every pair, it is read-only
 ([`ReadOnlyTaps`](@ref)).
 
 ```jldoctest

@@ -9,7 +9,7 @@ length `n`:
 - `:periodic`: `mod1(i, n)`;
 - `:zero`: `i` unchanged; the caller treats indices outside `1:n` as zeros.
 
-The mode is a `Val` so each caller is specialised, with no per-sample dispatch.
+The mode is a `Val` so each caller is specialized, with no per-sample dispatch.
 
 ```jldoctest
 julia> using MultiscaleFilterBanks: clamp_idx

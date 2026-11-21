@@ -146,12 +146,12 @@ end
         mask_bank_inverse!(y_loop, coeffs, loop; threaded = false)
         mask_bank_inverse!(y_chunked, coeffs, chunked; threaded = false)
         @test y_chunked ≈ y_loop
-        tuned = MultiscaleFilterBanks.tune_mask_bank(chunked, coeffs, x)
+        tuned = MultiscaleFilterBanks.mask_bank_tune(chunked, coeffs, x)
         @test tuned.items == chunked.items
         mask_bank_forward!(coeffs, x, tuned; threaded = false)
         mask_bank_inverse!(y_chunked, coeffs, tuned; threaded = false)
         @test y_chunked ≈ y_loop
-        @test MultiscaleFilterBanks.tune_mask_bank(loop, coeffs, x) === loop
+        @test MultiscaleFilterBanks.mask_bank_tune(loop, coeffs, x) === loop
     end
     # A planner without batched plans for these arrays leaves the loop over outputs.
     engine = MaskBankEngine(
@@ -695,8 +695,8 @@ end
         @test e.fold
         @test roundtrip(e) ≈ x
     end
-    # A mask without the scaled method, or no unnormalised plan: the synthesis
-    # ends with the normalised plan.
+    # A mask without the scaled method, or no unnormalized plan: the synthesis
+    # ends with the normalized plan.
     for e in (build(Unscalable.(A)), MaskBankEngine([MaskBank(A)], items, similar(X), pf, pi))
         @test !e.fold
         @test roundtrip(e) ≈ x

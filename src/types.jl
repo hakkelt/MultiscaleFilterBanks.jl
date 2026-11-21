@@ -47,7 +47,7 @@ Base.copy(t::ReadOnlyTaps) = copy(t.data)
     FilterPair{T}
 
 A 1-D biorthogonal filter pair holding an analysis (`h`) and synthesis (`g`) low-pass
-filter vector.  Both filters are stored as coefficient vectors whose centre tap is at
+filter vector.  Both filters are stored as coefficient vectors whose center tap is at
 index `ceil(Int, length/2)` (1-based Julia indexing).
 
 The pair drives the pyramid stage of the downstream transforms: `h` produces the

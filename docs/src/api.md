@@ -25,7 +25,7 @@ upsample_filter
 ```@docs
 nsp_atrous_filters
 nsp_responses
-centred_dtft
+centered_dtft
 ```
 
 ## Mask-bank engine
@@ -51,7 +51,7 @@ mask_bank_stream_inverse!
 mask_bank_subband
 mask_bank_coarse
 mask_bank_storage
-tune_mask_bank
+mask_bank_tune
 is_last_axis_slice
 ```
 

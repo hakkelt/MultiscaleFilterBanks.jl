@@ -394,21 +394,21 @@ function _stored(storage, coeffs, e::MaskBankEngine, items::UnitRange{Int})
 end
 
 """
-    mask_bank_forward!(coeffs, x, e::MaskBankEngine, threaded::Bool) -> coeffs
+    mask_bank_forward!(coeffs, x, e::MaskBankEngine; threaded::Bool = true) -> coeffs
 
 Analysis of the dense input `x` into the subbands and lowpass of `coeffs`.  With
 `threaded`, the outputs are split between tasks ([`foreach_chunk`](@ref)) unless
 an enclosing NestedThreading budget forbids it ([`loop_threaded`](@ref)).
 Allocates nothing.
 """
-function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine, threaded::Bool)
+function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine; threaded::Bool = true)
     threaded = loop_threaded(threaded)
     e.batch === nothing || e.batch.X2 === nothing || return _mask_bank_forward_split!(coeffs, x, e, e.batch)
     _flat_split(e) && return _mask_bank_forward_both!(coeffs, x, e, threaded)
     for c in 1:_n_channels(e)
         _spectrum!(e, x, c)
         if e.batch === nothing
-            foreach_chunk(length(e.items), _n_engine_tasks(e), threaded) do range, t
+            foreach_chunk(length(e.items), _n_engine_tasks(e); threaded) do range, t
                 _mask_bank_forward_items!(coeffs, e, range, t, c)
             end
         else
@@ -463,7 +463,7 @@ end
 # channels are the real transforms of real(x) and imag(x) bit for bit.
 function _mask_bank_forward_both!(coeffs, x, e::MaskBankEngine, threaded::Bool)
     _spectra_both!(e, x)
-    foreach_chunk(length(e.items), _n_engine_tasks(e), threaded) do range, t
+    foreach_chunk(length(e.items), _n_engine_tasks(e); threaded) do range, t
         _forward_both_items!(coeffs, e, range, t)
     end
     e.coarse_ana === nothing || _coarse_both!(mask_bank_coarse(coeffs), e)
@@ -526,7 +526,7 @@ function _coarse_both!(out, e::MaskBankEngine)
 end
 
 """
-    mask_bank_inverse!(x, coeffs, e::MaskBankEngine, threaded::Bool) -> x
+    mask_bank_inverse!(x, coeffs, e::MaskBankEngine; threaded::Bool = true) -> x
 
 Synthesis of the subbands and lowpass of `coeffs` into the dense output `x`, the
 inverse of [`mask_bank_forward!`](@ref) for masks that sum to one.  Threaded like
@@ -534,7 +534,7 @@ the analysis, with one partial sum per task ([`chunked_sum!`](@ref)), and
 multiplied by the engine's `post` factor, if any, before the inverse FFT.
 Allocates nothing.
 """
-function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threaded::Bool)
+function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine; threaded::Bool = true)
     threaded = loop_threaded(threaded)
     _flat_split(e) && !_chunked_synthesis(e.batch) && return _mask_bank_inverse_both!(x, coeffs, e, threaded)
     acc = e.X
@@ -543,7 +543,7 @@ function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threade
         if e.batch !== nothing && e.batch.smasks !== nothing
             _mask_bank_inverse_batched!(acc, coeffs, e, e.batch, c)
         else
-            chunked_sum!(acc, e.partials, length(e.items), threaded) do a, range, t
+            chunked_sum!(acc, e.partials, length(e.items); threaded) do a, range, t
                 _mask_bank_inverse_items!(a, coeffs, e, range, t, c)
             end
         end
@@ -687,7 +687,7 @@ channels of each output together.  Allocates nothing beyond what `source` does.
 """
 function mask_bank_stream_inverse!(source, x::AbstractArray, e::MaskBankEngine)
     e.X2 === nothing || return _mask_bank_inverse_both!(x, _Source(source), e, false)
-    return mask_bank_inverse!(x, _Source(source), e, false)
+    return mask_bank_inverse!(x, _Source(source), e; threaded = false)
 end
 
 # The items of `range` cut where their pyramid mask (group) changes.
@@ -780,12 +780,12 @@ function _mask_bank_inverse_both!(x, coeffs, e::MaskBankEngine, threaded::Bool)
     nt = length(e.partials) + 1
     fill!(e.X, zero(eltype(e.X)))
     fill!(e.X2, zero(eltype(e.X2)))
-    foreach_chunk(n, nt, threaded) do range, t
+    foreach_chunk(n, nt; threaded) do range, t
         _inverse_both_items!(coeffs, e, range, t)
     end
     if threaded && nt > 1
-        add_partials!(e.X, e.partials, true)
-        add_partials!(e.X2, e.partials2, true)
+        add_partials!(e.X, e.partials)
+        add_partials!(e.X2, e.partials2)
     end
     return _finish_both!(x, coeffs, e)
 end
@@ -1303,7 +1303,7 @@ _with_batch(e::MaskBankEngine, bt) = MaskBankEngine(
 
 # The shortest of a few forward-and-inverse rounds, in seconds, after a warm-up.
 function _time_round(e::MaskBankEngine, coeffs, x, y)
-    round!() = (mask_bank_forward!(coeffs, x, e, false); mask_bank_inverse!(y, coeffs, e, false); _sync(y))
+    round!() = (mask_bank_forward!(coeffs, x, e; threaded = false); mask_bank_inverse!(y, coeffs, e; threaded = false); _sync(y))
     round!()
     return minimum(_ -> (t = time_ns(); round!(); (time_ns() - t) / 1.0e9), 1:5)
 end

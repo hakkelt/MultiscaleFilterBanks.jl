@@ -29,11 +29,11 @@
     )
     coeffs = ToyCoefficients([[similar(x) for _ in 1:2] for _ in 1:2], similar(x))
     for threaded in (false, true)
-        mask_bank_forward!(coeffs, x, engine, threaded)
+        mask_bank_forward!(coeffs, x, engine; threaded)
         @test mask_bank_subband(coeffs, (2, 1)) ≈ ifft(m .* ana[2] .* fft(x))
         @test coeffs.coarse ≈ ifft(coarse_ana .* fft(x))
         y = similar(x)
-        mask_bank_inverse!(y, coeffs, engine, threaded)
+        mask_bank_inverse!(y, coeffs, engine; threaded)
         @test y ≈ x
     end
 
@@ -45,8 +45,8 @@
     @test length(MaskBankEngine([bank], items, X, plan_fft(x), plan_ifft(X); pyramid = MaskBank(ana, syn), tasks = 10^6).buffers) ==
         MultiscaleFilterBanks.n_tasks(X, length(items))
     capped = ToyCoefficients([[similar(x) for _ in 1:2] for _ in 1:2], similar(x))
-    mask_bank_forward!(capped, x, one_task, true)
-    mask_bank_forward!(coeffs, x, engine, true)
+    mask_bank_forward!(capped, x, one_task; threaded = true)
+    mask_bank_forward!(coeffs, x, engine)
     @test capped.subbands == coeffs.subbands
     @test_throws "tasks must be ≥ 1, got 0" MaskBankEngine([bank], items, X, plan_fft(x), plan_ifft(X); pyramid = MaskBank(ana, syn), tasks = 0)
 end
@@ -101,7 +101,7 @@ end
         )
         @test (engine.batch === nothing) == !chunked
         coeffs = coefficients(x, (3, 4), stacked)
-        mask_bank_forward!(coeffs, x, engine, false)
+        mask_bank_forward!(coeffs, x, engine; threaded = false)
         @test mask_bank_subband(coeffs, (1, 2)) ≈ reference(1, m[2])
         @test mask_bank_subband(coeffs, (2, 3)) ≈ reference(2, m4)
         @test mask_bank_subband(coeffs, (2, 4)) ≈ reference(2, m[3])
@@ -109,7 +109,7 @@ end
         # A replaced output is written through a copy, its old slice left alone.
         coeffs.subbands[2][3] = view(zeros(size(x)..., 1), :, :, 1)
         fill!(coeffs.storage, 0)
-        mask_bank_forward!(coeffs, x, engine, false)
+        mask_bank_forward!(coeffs, x, engine; threaded = false)
         @test mask_bank_subband(coeffs, (2, 3)) ≈ reference(2, m4)
         @test mask_bank_subband(coeffs, (2, 4)) ≈ reference(2, m[3])
         @test !stacked || iszero(view(coeffs.storage, :, :, 6))
@@ -133,15 +133,15 @@ end
         chunked = build(; planner, forward_planner = fplanner, output = x, chunk_samples = 2 * length(X))
         @test chunked.batch.smasks !== nothing
         coeffs = coefficients(x, (3, 4), stacked)
-        mask_bank_forward!(coeffs, x, loop, false)
+        mask_bank_forward!(coeffs, x, loop; threaded = false)
         y_loop, y_chunked = similar(x), similar(x)
-        mask_bank_inverse!(y_loop, coeffs, loop, false)
-        mask_bank_inverse!(y_chunked, coeffs, chunked, false)
+        mask_bank_inverse!(y_loop, coeffs, loop; threaded = false)
+        mask_bank_inverse!(y_chunked, coeffs, chunked; threaded = false)
         @test y_chunked ≈ y_loop
         tuned = MultiscaleFilterBanks.tune_mask_bank(chunked, coeffs, x)
         @test tuned.items == chunked.items
-        mask_bank_forward!(coeffs, x, tuned, false)
-        mask_bank_inverse!(y_chunked, coeffs, tuned, false)
+        mask_bank_forward!(coeffs, x, tuned; threaded = false)
+        mask_bank_inverse!(y_chunked, coeffs, tuned; threaded = false)
         @test y_chunked ≈ y_loop
         @test MultiscaleFilterBanks.tune_mask_bank(loop, coeffs, x) === loop
     end
@@ -157,6 +157,10 @@ end
     using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask,
         mask_bank_forward!, mask_bank_inverse!, mask_bank_subband
     using FFTW, Random
+    # Allocations of the call alone (a keyword call from global scope allocates its
+    # NamedTuple), on its second run from one call site (the first resolves FFTW's
+    # lazily bound library calls).
+    _allocs(f, args...; kw...) = last([@allocated(f(args...; kw...)) for _ in 1:2])
 
     struct KindCoefficients{A}
         subbands::Vector{A}
@@ -190,25 +194,25 @@ end
         ref = engine(dense)
         mixed = engine(kinds)
         c_ref, c = coefficients(x, 4), coefficients(x, 4)
-        mask_bank_forward!(c_ref, x, ref, false)
+        mask_bank_forward!(c_ref, x, ref; threaded = false)
         for threaded in (false, true)
-            mask_bank_forward!(c, x, mixed, threaded)
+            mask_bank_forward!(c, x, mixed; threaded)
             @test all(c.subbands[k] ≈ c_ref.subbands[k] for k in 1:4)
             @test c.subbands[1] ≈ ifft(holes[1] .* fft(x))
             y = zero(x)
-            mask_bank_inverse!(y, c, mixed, threaded)
+            mask_bank_inverse!(y, c, mixed; threaded)
             @test y ≈ x
         end
         # A product post-factor is applied the same way.
         y = zero(x)
-        mask_bank_inverse!(y, c, engine(kinds; post = ProductMask(post)), false)
+        mask_bank_inverse!(y, c, engine(kinds; post = ProductMask(post)); threaded = false)
         @test y ≈ x
         # No allocations on the sparse and product paths.
         y = zero(x)
-        mask_bank_forward!(c, x, mixed, false)
-        mask_bank_inverse!(y, c, mixed, false)
-        @test (@allocated mask_bank_forward!(c, x, mixed, false)) == 0
-        @test (@allocated mask_bank_inverse!(y, c, mixed, false)) == 0
+        mask_bank_forward!(c, x, mixed; threaded = false)
+        mask_bank_inverse!(y, c, mixed; threaded = false)
+        @test _allocs(mask_bank_forward!, c, x, mixed; threaded = false) == 0
+        @test _allocs(mask_bank_inverse!, y, c, mixed; threaded = false) == 0
     end
 end
 
@@ -256,6 +260,10 @@ end
     using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, ProductMask,
         mask_bank_forward!, mask_bank_inverse!
     using FFTW, Random
+    # Allocations of the call alone (a keyword call from global scope allocates its
+    # NamedTuple), on its second run from one call site (the first resolves FFTW's
+    # lazily bound library calls).
+    _allocs(f, args...; kw...) = last([@allocated(f(args...; kw...)) for _ in 1:2])
 
     struct FlatCoefficients{A}
         subbands::Vector{A}
@@ -299,19 +307,19 @@ end
         ci = FlatCoefficients([zero(a) for _ in 1:n])
         cz = FlatCoefficients([zero(z) for _ in 1:n])
         for threaded in (false, true)
-            mask_bank_forward!(cr, a, real_engine, threaded)
-            mask_bank_forward!(ci, b, real_engine, threaded)
-            mask_bank_forward!(cz, z, split_engine, threaded)
+            mask_bank_forward!(cr, a, real_engine; threaded)
+            mask_bank_forward!(ci, b, real_engine; threaded)
+            mask_bank_forward!(cz, z, split_engine; threaded)
             @test cr.subbands[2] ≈ irfft(A[2] .* rfft(a), dims[1])
             # Exactly real-linear: the channels are the real transforms.
             @test all(cz.subbands[k] == complex.(cr.subbands[k], ci.subbands[k]) for k in 1:n)
             y, w = zero(a), zero(z)
-            mask_bank_inverse!(y, cr, real_engine, threaded)
-            mask_bank_inverse!(w, cz, split_engine, threaded)
+            mask_bank_inverse!(y, cr, real_engine; threaded)
+            mask_bank_inverse!(w, cz, split_engine; threaded)
             @test y ≈ a
             @test w ≈ z
             yb = zero(b)
-            mask_bank_inverse!(yb, ci, real_engine, threaded)
+            mask_bank_inverse!(yb, ci, real_engine; threaded)
             @test w == complex.(y, yb)
         end
         # A lowpass: written once from both channels, still exactly real-linear.
@@ -322,19 +330,19 @@ end
         li = LowCoefficients([zero(a) for _ in 1:n], zero(a))
         lz = LowCoefficients([zero(z) for _ in 1:n], zero(z))
         for threaded in (false, true)
-            mask_bank_forward!(lr, a, low_real, threaded)
-            mask_bank_forward!(li, b, low_real, threaded)
-            mask_bank_forward!(lz, z, low_split, threaded)
+            mask_bank_forward!(lr, a, low_real; threaded)
+            mask_bank_forward!(li, b, low_real; threaded)
+            mask_bank_forward!(lz, z, low_split; threaded)
             @test lz.coarse == complex.(lr.coarse, li.coarse)
             @test all(lz.subbands[k] == complex.(lr.subbands[k], li.subbands[k]) for k in 1:n)
         end
-        @test (@allocated mask_bank_forward!(lz, z, low_split, false)) == 0
+        @test _allocs(mask_bank_forward!, lz, z, low_split; threaded = false) == 0
 
         # No allocations on either path.
         w = zero(z)
-        @test (@allocated mask_bank_forward!(cz, z, split_engine, false)) == 0
-        @test (@allocated mask_bank_inverse!(w, cz, split_engine, false)) == 0
-        @test (@allocated mask_bank_forward!(cr, a, real_engine, false)) == 0
+        @test _allocs(mask_bank_forward!, cz, z, split_engine; threaded = false) == 0
+        @test _allocs(mask_bank_inverse!, w, cz, split_engine; threaded = false) == 0
+        @test _allocs(mask_bank_forward!, cr, a, real_engine; threaded = false) == 0
 
         # Grouped synthesis: outputs 1–2 and 3–5 share a synthesis mask each,
         # applied once to the group's sum.
@@ -342,9 +350,9 @@ end
         grouped = MaskBankEngine(
             [MaskBank(kinds)], [MaskItem((k,), k <= 2 ? 1 : 2, 1, k) for k in 1:n], similar(X), pf, pi; groups = S
         )
-        mask_bank_forward!(cr, a, grouped, false)
+        mask_bank_forward!(cr, a, grouped; threaded = false)
         y = zero(a)
-        mask_bank_inverse!(y, cr, grouped, false)
+        mask_bank_inverse!(y, cr, grouped; threaded = false)
         F = [rfft(s) for s in cr.subbands]
         expected = irfft(S[1] .* (A[1] .* F[1] .+ A[2] .* F[2]) .+ S[2] .* sum(A[k] .* F[k] for k in 3:5), dims[1])
         @test y ≈ expected
@@ -355,6 +363,10 @@ end
     using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, IdentityMask,
         mask_bank_forward!, mask_bank_inverse!, mask_bank_stream_forward!, mask_bank_stream_inverse!
     using FFTW, Random
+    # Allocations of the call alone (a keyword call from global scope allocates its
+    # NamedTuple), on its second run from one call site (the first resolves FFTW's
+    # lazily bound library calls).
+    _allocs(f, args...; kw...) = last([@allocated(f(args...; kw...)) for _ in 1:2])
 
     struct LowCoefficients{A}
         subbands::Vector{A}
@@ -392,10 +404,10 @@ end
         cr, ci, cz = coeffs(a), coeffs(b), coeffs(z)
         y, yb, w = zero(a), zero(b), zero(z)
         for threaded in (false, true)
-            mask_bank_forward!(cr, a, re, threaded)
-            mask_bank_forward!(ci, b, re, threaded)
-            mask_bank_forward!(cz, z, se, threaded)
-            mask_bank_inverse!(y, cr, re, threaded)
+            mask_bank_forward!(cr, a, re; threaded)
+            mask_bank_forward!(ci, b, re; threaded)
+            mask_bank_forward!(cz, z, se; threaded)
+            mask_bank_inverse!(y, cr, re; threaded)
             F = [rfft(s) for s in cr.subbands]
             expected = irfft(
                 S[1] .* (F[1] .+ F[2]) .+ S[2] .* (A[3] .* F[3] .+ A[4] .* F[4]) .+ S[3] .* (F[5] .+ F[6]) .+
@@ -403,16 +415,16 @@ end
             )
             @test y ≈ expected rtol = 10 * eps(T)^(3 // 4)
             # The two-channel synthesis is exactly real-linear.
-            mask_bank_inverse!(yb, ci, re, threaded)
-            mask_bank_inverse!(w, cz, se, threaded)
+            mask_bank_inverse!(yb, ci, re; threaded)
+            mask_bank_inverse!(w, cz, se; threaded)
             @test w == complex.(y, yb)
         end
-        @test (@allocated mask_bank_inverse!(y, cr, re, false)) == 0
-        @test (@allocated mask_bank_inverse!(w, cz, se, false)) == 0
+        @test _allocs(mask_bank_inverse!, y, cr, re; threaded = false) == 0
+        @test _allocs(mask_bank_inverse!, w, cz, se; threaded = false) == 0
 
         # Streaming: the same outputs, one at a time, in order, the lowpass last.
         for (e, x, c) in ((re, a, cr), (se, z, cz))
-            mask_bank_forward!(c, x, e, false)
+            mask_bank_forward!(c, x, e; threaded = false)
             seen = Any[]
             mask_bank_stream_forward!((i, o) -> push!(seen, (i, copy(o))), zero(x), x, e)
             @test first.(seen) == [[(k,) for k in 1:n]; nothing]
@@ -420,7 +432,7 @@ end
             calls = Any[]
             src(i) = (push!(calls, i); i === nothing ? c.coarse : c.subbands[i[1]])
             u, v = zero(x), zero(x)
-            mask_bank_inverse!(u, c, e, false)
+            mask_bank_inverse!(u, c, e; threaded = false)
             @test mask_bank_stream_inverse!(src, v, e) === v
             @test v == u && calls == [[(k,) for k in 1:n]; nothing]
             buf, g = zero(x), (i, o) -> nothing
@@ -448,10 +460,10 @@ end
         )
         @test length(e.buffers) == 1 || e.X2 === e.partials[1]
         cz = LowCoefficients([zero(z) for _ in 1:3], zero(z))
-        mask_bank_forward!(cz, z, e, true)
+        mask_bank_forward!(cz, z, e; threaded = true)
         u, w = zero(z), zero(z)
-        mask_bank_inverse!(u, cz, e, false)
-        mask_bank_inverse!(w, cz, e, true)
+        mask_bank_inverse!(u, cz, e; threaded = false)
+        mask_bank_inverse!(w, cz, e; threaded = true)
         seen = Any[]
         mask_bank_stream_forward!((i, o) -> push!(seen, (i, copy(o))), zero(z), z, e)
         @test first.(seen) == [[(k,) for k in 1:3]; nothing]
@@ -461,9 +473,9 @@ end
         @test v == u
         # The threaded paths still run after streaming used task 2's buffers.
         cw, w2 = LowCoefficients([zero(z) for _ in 1:3], zero(z)), zero(z)
-        mask_bank_forward!(cw, z, e, true)
+        mask_bank_forward!(cw, z, e; threaded = true)
         @test cw.subbands == cz.subbands && cw.coarse == cz.coarse
-        @test mask_bank_inverse!(w2, cz, e, true) == w
+        @test mask_bank_inverse!(w2, cz, e; threaded = true) == w
         buf, g = zero(z), (i, o) -> nothing
         mask_bank_stream_forward!(g, buf, z, e)
         @test (@allocated mask_bank_stream_forward!(g, buf, z, e)) == 0
@@ -534,21 +546,21 @@ end
         @test chunked.batch !== nothing
         @test [c.items for c in chunked.batch.chunks] == [1:3, 4:4, 5:5, 6:7]
         c1, c2 = coefficients(x, 7, false), coefficients(x, 7, stacked)
-        mask_bank_forward!(c1, x, loop, false)
-        mask_bank_forward!(c2, x, chunked, false)
+        mask_bank_forward!(c1, x, loop; threaded = false)
+        mask_bank_forward!(c2, x, chunked; threaded = false)
         @test all(c2.subbands[k] ≈ c1.subbands[k] for k in 1:7)
         y1, y2 = zero(x), zero(x)
-        mask_bank_inverse!(y1, c1, loop, false)
-        mask_bank_inverse!(y2, c2, chunked, false)
+        mask_bank_inverse!(y1, c1, loop; threaded = false)
+        mask_bank_inverse!(y2, c2, chunked; threaded = false)
         @test y2 ≈ y1
         # Without the chunked synthesis the analysis chunks run across groups.
         ana_only = build(; planner, output = x, chunk_samples = 3 * length(X))
         @test [c.items for c in ana_only.batch.chunks] == [1:3, 4:5, 6:7]
         c3 = coefficients(x, 7, stacked)
-        mask_bank_forward!(c3, x, ana_only, false)
+        mask_bank_forward!(c3, x, ana_only; threaded = false)
         @test all(c3.subbands[k] ≈ c1.subbands[k] for k in 1:7)
         y4 = zero(x)
-        mask_bank_inverse!(y4, c3, ana_only, false)
+        mask_bank_inverse!(y4, c3, ana_only; threaded = false)
         @test y4 ≈ y1
         # Streaming runs one output at a time, also on a chunked engine.
         @test (chunked.X2 !== nothing) == split
@@ -572,15 +584,15 @@ end
         @test sp.batch !== nothing && sp.batch.X2 === nothing
         @test any(c -> c.fused, sp.batch.chunks) && any(c -> !c.fused, sp.batch.chunks)
         ca, cb, cz = coefficients(a, 7, stacked), coefficients(b, 7, stacked), coefficients(z, 7, stacked)
-        mask_bank_forward!(ca, a, re, false)
-        mask_bank_forward!(cb, b, re, false)
-        mask_bank_forward!(cz, z, sp, false)
+        mask_bank_forward!(ca, a, re; threaded = false)
+        mask_bank_forward!(cb, b, re; threaded = false)
+        mask_bank_forward!(cz, z, sp; threaded = false)
         @test all(cz.subbands[k] == complex.(ca.subbands[k], cb.subbands[k]) for k in 1:7)
         @test cz.coarse == complex.(ca.coarse, cb.coarse)
         ya, yb, w = zero(a), zero(b), zero(z)
-        mask_bank_inverse!(ya, ca, re, false)
-        mask_bank_inverse!(yb, cb, re, false)
-        mask_bank_inverse!(w, cz, sp, false)
+        mask_bank_inverse!(ya, ca, re; threaded = false)
+        mask_bank_inverse!(yb, cb, re; threaded = false)
+        mask_bank_inverse!(w, cz, sp; threaded = false)
         @test w == complex.(ya, yb)
     end
 end
@@ -616,9 +628,9 @@ end
     build(masks; kw...) = MaskBankEngine([MaskBank(masks)], items, similar(X), pf, pi; pbwd = pb, scale = 1 / length(x), kw...)
     function roundtrip(e)
         c = FoldCoefficients([similar(x) for _ in 1:3])
-        mask_bank_forward!(c, x, e, false)
+        mask_bank_forward!(c, x, e; threaded = false)
         y = zero(x)
-        mask_bank_inverse!(y, c, e, false)
+        mask_bank_inverse!(y, c, e; threaded = false)
         return y
     end
     for e in (build(A), build([SparseMask(rd, collect(1:prod(rd)), vec(m)) for m in A]), build(ProductMask.(A)))

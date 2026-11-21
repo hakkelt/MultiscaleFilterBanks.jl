@@ -49,8 +49,8 @@ end
             out[i] += 1
         end
     )
-    @test_call target_modules = (MultiscaleFilterBanks,) foreach_chunk(f, 4, 2, false)
-    @test_call target_modules = (MultiscaleFilterBanks,) foreach_chunk(f, 4, 2, true)
+    @test_call target_modules = (MultiscaleFilterBanks,) foreach_chunk(f, 4, 2; threaded = false)
+    @test_call target_modules = (MultiscaleFilterBanks,) foreach_chunk(f, 4, 2; threaded = true)
     @test_call target_modules = (MultiscaleFilterBanks,) clamp_idx(0, 8, Val(:symmetric))
     @test_call target_modules = (MultiscaleFilterBanks,) clamp_idx(9, 8, Val(:periodic))
     @test_opt target_modules = (MultiscaleFilterBanks,) clamp_idx(0, 8, Val(:symmetric))

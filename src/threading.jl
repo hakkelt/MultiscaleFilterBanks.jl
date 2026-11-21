@@ -72,7 +72,7 @@ set of per-task buffers for each.
 n_tasks(X::AbstractArray, n::Int) = max(1, min(_n_fft_tasks(X), n))
 
 """
-    foreach_chunk(f, n::Int, nt::Int, threaded::Bool)
+    foreach_chunk(f, n::Int, nt::Int; threaded::Bool = true)
 
 The threaded loop over independent work items, such as the FFTs of a filter
 bank's subbands.  Calls `f(range, t)` for each of `nt` contiguous, balanced chunks
@@ -94,7 +94,7 @@ function foreach_chunk end
 # An exception escaping a `@batch` body leaves Polyester's workers unusable (every
 # later `@batch` in the process silently runs serially), so the body catches it
 # and the first one is rethrown once all tasks are done.
-function foreach_chunk(f::F, n::Int, nt::Int, threaded::Bool) where {F}
+function foreach_chunk(f::F, n::Int, nt::Int; threaded::Bool = true) where {F}
     if threaded && nt > 1
         failed = Ref{Any}(nothing)
         if _batch_safe()
@@ -157,39 +157,39 @@ end
 const _CHUNK_ERROR_LOCK = ReentrantLock()
 
 """
-    chunked_sum!(f, acc, partials, n::Int, threaded::Bool) -> acc
+    chunked_sum!(f, acc, partials, n::Int; threaded::Bool = true) -> acc
 
 A sum over `1:n` split like [`foreach_chunk`](@ref) into `length(partials) + 1`
 tasks: `f(a, range, t)` adds the terms of its chunk into `a`, which is `acc` for
 the first task and the zeroed `partials[t - 1]` for the others.  The partials are
 then added into `acc` ([`add_partials!`](@ref)).
 """
-function chunked_sum!(f::F, acc::AbstractArray, partials::AbstractVector, n::Int, threaded::Bool) where {F}
+function chunked_sum!(f::F, acc::AbstractArray, partials::AbstractVector, n::Int; threaded::Bool = true) where {F}
     nt = length(partials) + 1
-    foreach_chunk(n, nt, threaded) do range, t
+    foreach_chunk(n, nt; threaded) do range, t
         a = t == 1 ? acc : fill!(partials[t - 1], zero(eltype(acc)))
         f(a, range, t)
     end
-    threaded && nt > 1 && add_partials!(acc, partials, true)
+    threaded && nt > 1 && add_partials!(acc, partials)
     return acc
 end
 
 """
-    add_partials!(acc, partials, threaded::Bool) -> acc
+    add_partials!(acc, partials; threaded::Bool = true) -> acc
 
 `acc .+= sum(partials)`.  For host arrays each task takes a contiguous slice of
 `acc` and adds every partial into it one cache-sized block at a time, so `acc` is
-read and written once.
+read and written once; `threaded = false` keeps it on one task.
 """
-function add_partials! end
+add_partials!(acc::AbstractArray, partials::AbstractVector; threaded::Bool = true) = _add_partials!(acc, partials, threaded)
 
-add_partials!(acc::AbstractArray, partials::AbstractVector, threaded::Bool) = (foreach(a -> (acc .+= a), partials); acc)
+_add_partials!(acc::AbstractArray, partials::AbstractVector, threaded::Bool) = (foreach(a -> (acc .+= a), partials); acc)
 
-function add_partials!(acc::Array, partials::AbstractVector{<:Array}, threaded::Bool)
+function _add_partials!(acc::Array, partials::AbstractVector{<:Array}, threaded::Bool)
     isempty(partials) && return acc
     n = length(acc)
     nt = threaded ? max(1, min(Threads.nthreads(), n >> 13)) : 1
-    foreach_chunk(n, nt, threaded) do range, _
+    foreach_chunk(n, nt; threaded) do range, _
         for lo in first(range):_ADD_BLOCK:last(range)
             block = lo:min(lo + _ADD_BLOCK - 1, last(range))
             for a in partials

@@ -3,7 +3,7 @@
     for n in (1, 5, 17), nt in (1, 2, 3, 4), threaded in (false, true)
         seen = zeros(Int, n)
         tasks = zeros(Int, n)
-        foreach_chunk(n, nt, threaded) do range, t
+        foreach_chunk(n, nt; threaded) do range, t
             seen[range] .+= 1
             tasks[range] .= t
         end
@@ -11,7 +11,7 @@
         @test issorted(tasks)
         acc = fill(1.0, 3)
         partials = [zeros(3) for _ in 2:nt]
-        chunked_sum!(acc, partials, n, threaded) do a, range, t
+        chunked_sum!(acc, partials, n; threaded) do a, range, t
             for i in range
                 a .+= i
             end
@@ -26,7 +26,7 @@ end
 @testitem "foreach_chunk rethrows and stays threaded" tags = [:primitives] begin
     using MultiscaleFilterBanks: foreach_chunk
     nt = max(2, Threads.nthreads())
-    @test_throws DimensionMismatch foreach_chunk(nt, nt, true) do range, t
+    @test_throws DimensionMismatch foreach_chunk(nt, nt; threaded = true) do range, t
         t == 2 && throw(DimensionMismatch("chunk $t"))
     end
     # Polyester's workers survive the error: the next loop still covers 1:n once
@@ -34,7 +34,7 @@ end
     seen = zeros(Int, 4nt)
     ids = zeros(Int, nt)
     work = zeros(nt)
-    foreach_chunk(4nt, nt, true) do range, t
+    foreach_chunk(4nt, nt; threaded = true) do range, t
         seen[range] .+= 1
         ids[t] = Threads.threadid()
         for i in 1:2_000_000
@@ -52,7 +52,7 @@ end
     # Nested use still covers every item once.
     seen = zeros(Int, 4, 16)
     Threads.@threads for b in 1:4
-        foreach_chunk(16, 4, true) do range, t
+        foreach_chunk(16, 4; threaded = true) do range, t
             seen[b, range] .+= 1
         end
     end
@@ -84,8 +84,8 @@ end
         expect = foldl(+, parts; init = copy(acc))
         # A non-`Array` accumulator takes the broadcast path.
         acc2 = view(copy(acc), :)
-        @test add_partials!(acc, parts, threaded) ≈ expect
-        @test add_partials!(acc2, parts, threaded) ≈ expect
+        @test add_partials!(acc, parts; threaded) ≈ expect
+        @test add_partials!(acc2, parts; threaded) ≈ expect
     end
 end
 

@@ -597,7 +597,7 @@ end
     m = ones(size(X))
     build(items; kw...) = MaskBankEngine([MaskBank([m, m])], items, similar(X); pfwd = plan_rfft(x), pinv = plan_irfft(X, 8), kw...)
     pyramid = MaskBank([m, m])
-    @test_throws "consecutive" build([MaskItem((1,), 2, 1, 1), MaskItem((2,), 1, 1, 1)]; pyramid)
+    @test_throws "the items must be in ascending order of pyramid mask" build([MaskItem((1,), 2, 1, 1), MaskItem((2,), 1, 1, 1)]; pyramid)
     @test_throws "names pyramid mask 3 of 2" build([MaskItem((1,), 3, 1, 1)]; pyramid)
     @test_throws "names bank 2 of 1" build([MaskItem((1,), 0, 2, 1)])
     @test_throws "names channel 3 of bank 1" build([MaskItem((1,), 0, 1, 3)])

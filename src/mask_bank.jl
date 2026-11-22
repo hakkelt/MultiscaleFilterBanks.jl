@@ -90,8 +90,8 @@ nonsubsampled directional banks, all on one DFT grid (the `rfft` half-space for
 real data), in any dimension.
 
 - `banks`: the directional banks, a vector of [`MaskBank`](@ref)s.
-- `items`: every output as a [`MaskItem`](@ref), with the items of one pyramid
-  mask (or group) consecutive.
+- `items`: every output as a [`MaskItem`](@ref), in ascending order of pyramid
+  mask (or group), so the items of one pyramid mask are consecutive.
 - `X`: the spectrum buffer.
 - `pfwd`, `pinv` (required): single-threaded plans from data to spectrum and back.
 - `pyramid`: a [`MaskBank`](@ref) of the analysis and synthesis masks of the
@@ -278,11 +278,11 @@ Base.@constprop :aggressive function MaskBankEngine(
     )
 end
 
-# The items' pyramid masks (groups) are consecutive and exist, as do their banks
+# The items are in ascending order of pyramid mask (group), and those exist, as do their banks
 # and channels.
 function _check_items(items::Vector{<:MaskItem}, pyramid_ana, pyramid_syn, banks::Vector)
     issorted(items; by = it -> it.pyramid) ||
-        throw(ArgumentError("the items of one pyramid mask must be consecutive"))
+        throw(ArgumentError("the items must be in ascending order of pyramid mask (their `pyramid` numbers)"))
     pyramid_ana === nothing || pyramid_syn === nothing || length(pyramid_ana) == length(pyramid_syn) ||
         throw(DimensionMismatch("$(length(pyramid_ana)) pyramid analysis masks but $(length(pyramid_syn)) synthesis masks"))
     np = length(something(pyramid_ana, pyramid_syn, ()))

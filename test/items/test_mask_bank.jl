@@ -758,3 +758,123 @@ end
         @test roundtrip(e) ≈ x
     end
 end
+
+@testitem "Mask kinds: identity and sparse masks on a device array" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: IdentityMask, SparseMask, MaskBank, mask_apply!, mask_accumulate!, is_last_axis_slice
+    using JLArrays
+
+    X = reshape(collect(1.0:12.0), 4, 3)
+    s = 2.0
+    I = IdentityMask()
+    Z = zero(X)
+    @test mask_apply!(Z, I, X) == X
+    @test mask_apply!(Z, I, X, s) == s .* X
+    @test mask_accumulate!(ones(4, 3), I, X) == 1 .+ X
+    @test mask_accumulate!(ones(4, 3), I, X, s) == 1 .+ s .* X
+
+    idx, val = [2, 5, 12], [0.5, 2.0, 3.0]
+    sparse = SparseMask((4, 3), idx, val)
+    @test size(sparse) == (4, 3)
+    dense = zeros(4, 3)
+    dense[idx] = val
+    # On a device array the support is applied by broadcasts over views.
+    device = SparseMask((4, 3), JLArray(idx), JLArray(val))
+    @test Array(mask_accumulate!(JLArray(ones(4, 3)), device, JLArray(X), s)) ≈ 1 .+ s .* dense .* X
+    @test Array(mask_apply!(JLArray(zeros(4, 3)), device, JLArray(X), s)) ≈ s .* dense .* X
+
+    @test length(MaskBank([ones(2), ones(2), ones(2)])) == 3
+
+    # An array that is not a view of the storage is recognized by its address.
+    storage = zeros(2, 2, 2)
+    @test is_last_axis_slice(storage, Base.unsafe_wrap(Array, pointer(storage, 5), (2, 2)), 2)
+    @test !is_last_axis_slice(storage, zeros(2, 2), 2)
+end
+
+@testitem "Mask-bank engine: another mask kind and planners without plans" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: MaskItem, MaskBank, MaskBankEngine, SparseMask, mask_bank_forward!, mask_bank_inverse!, mask_bank_tune
+    using FFTW, Random
+
+    # A mask kind of this test's own: a dense mask behind a wrapper.
+    struct WrappedMask{A}
+        m::A
+    end
+    MultiscaleFilterBanks.mask_apply!(Z, M::WrappedMask, X) = (Z .= M.m .* X)
+    MultiscaleFilterBanks.mask_apply!(Z, M::WrappedMask, X, s) = (Z .= s .* M.m .* X)
+    MultiscaleFilterBanks.mask_accumulate!(A, M::WrappedMask, F) = (A .+= M.m .* F)
+    MultiscaleFilterBanks.mask_accumulate!(A, M::WrappedMask, F, s) = (A .+= s .* M.m .* F)
+
+    struct FlatCoefficients{A, S, C}
+        subbands::Vector{A}
+        storage::S
+        coarse::C
+    end
+    MultiscaleFilterBanks.mask_bank_subband(c::FlatCoefficients, i::NTuple{1, Int}) = c.subbands[i[1]]
+    MultiscaleFilterBanks.mask_bank_storage(c::FlatCoefficients) = c.storage
+    function coefficients(x, n)
+        S = zeros(eltype(x), size(x)..., n)
+        return FlatCoefficients([view(S, :, :, k) for k in 1:n], S, zero(x))
+    end
+
+    dims = (12, 10)
+    rng = Xoshiro(21)
+    a, b = randn(rng, dims...), randn(rng, dims...)
+    z = complex.(a, b)
+    X = rfft(a)
+    rd = size(X)
+    n = 4
+    A = [rand(rng, rd...) for _ in 1:n]
+    S = [rand(rng, rd...) for _ in 1:n]
+    L = (rand(rng, rd...), rand(rng, rd...))
+    items = [MaskItem((k,), 1, 1, k) for k in 1:n]
+    pf, pi = plan_rfft(a), plan_irfft(X, dims[1])
+    planner(B, R) = plan_brfft(B, dims[1], 1:2; flags = FFTW.UNALIGNED)
+    fplanner(R, B) = plan_rfft(R, 1:2; flags = FFTW.UNALIGNED)
+    build(ana, syn; kw...) = MaskBankEngine(
+        [MaskBank(ana, syn)], items, similar(X); pfwd = pf, pinv = pi, pbwd = plan_brfft(X, dims[1]), scale = 1 / length(a),
+        lowpass = L, groups = [ones(rd)], kw...
+    )
+
+    # Masks of another kind are applied one output at a time, in chunks too.
+    wrapped = [WrappedMask(m) for m in A]
+    for x in (a, z), split in (false, true)
+        split == (eltype(x) <: Real) && continue
+        kw = (; split_complex = split, planner, forward_planner = fplanner, output = x, chunk_samples = 2 * length(X))
+        ref = build(A, S; split_complex = split)
+        other = build(wrapped, S; kw...)
+        @test other.batch !== nothing
+        c1, c2 = coefficients(x, n), coefficients(x, n)
+        mask_bank_forward!(c1, x, ref; threaded = false)
+        mask_bank_forward!(c2, x, other; threaded = false)
+        @test all(c2.subbands[k] ≈ c1.subbands[k] for k in 1:n)
+        # The lowpass is written by the chunked analysis of a split-complex engine too.
+        @test c2.coarse ≈ c1.coarse
+        y1, y2 = zero(x), zero(x)
+        mask_bank_inverse!(y1, c1, ref; threaded = false)
+        mask_bank_inverse!(y2, c2, other; threaded = false)
+        @test y2 ≈ y1
+    end
+
+    # A forward planner without plans leaves the synthesis to the loop over outputs.
+    loop = build(A, S; planner, forward_planner = (R, B) -> nothing, output = a, chunk_samples = 2 * length(X))
+    @test loop.batch !== nothing && loop.batch.smasks === nothing
+    c = coefficients(a, n)
+    mask_bank_forward!(c, a, loop; threaded = false)
+    y, yref = zero(a), zero(a)
+    mask_bank_inverse!(y, c, loop; threaded = false)
+    mask_bank_inverse!(yref, c, build(A, S); threaded = false)
+    @test y ≈ yref
+
+    # Tuning an engine whose planner has no plans changes nothing.
+    none = build(A, S; planner = (B, R) -> nothing, output = a, chunk_samples = 2 * length(X))
+    @test none.batch === nothing
+    @test mask_bank_tune(none, coefficients(a, n), a) === none
+end
+
+@testitem "Mask-bank engine: scaled masked column sum" tags = [:pyramid] begin
+    using MultiscaleFilterBanks: _masked_column_sum!
+    B, M = rand(5, 3), rand(5, 3)
+    expected = vec(sum(M .* B; dims = 2))
+    @test _masked_column_sum!(ones(5), B, M) ≈ 1 .+ expected
+    @test _masked_column_sum!(ones(5), B, M, Ref(2.0)) ≈ 1 .+ 2 .* expected
+    @test_throws "column sum of (5, 3) and (5, 3) into (4,)" _masked_column_sum!(ones(4), B, M, Ref(2.0))
+end

@@ -31,6 +31,14 @@
     @test chunked_sum!((a, r, _) -> (a .+= sum(r)), zeros(1), [zeros(1)], Int32(4)) == [10.0]
 end
 
+@testitem "FFT tasks per thread on the host and one on a device" tags = [:primitives] begin
+    using MultiscaleFilterBanks: _n_fft_tasks
+    using JLArrays
+    @test _n_fft_tasks(zeros(4)) == Threads.nthreads()
+    @test _n_fft_tasks(JLArray(zeros(4))) == 1
+    @test _n_fft_tasks(view(zeros(4), 1:2)) == 1
+end
+
 @testitem "even_chunks" tags = [:primitives] begin
     using MultiscaleFilterBanks: even_chunks
     @test even_chunks(0, 3) == UnitRange{Int}[]

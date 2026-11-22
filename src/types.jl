@@ -24,10 +24,11 @@ filter_eltype(::Type{Td}) where {Td <: Number} = real(float(Td))
 """
     ReadOnlyTaps{T} <: AbstractVector{T}
 
-The filter taps of a [`FilterPair`](@ref): a copy of the vector the pair was
-built from, which cannot be written to, so a pair (and the shared
-[`CDF97`](@ref)) cannot change after it is built.  It is an ordinary
-`AbstractVector` otherwise; `copy` or `collect` gives a mutable `Vector`.
+A copy of a vector that cannot be written to: the filter taps of a
+[`FilterPair`](@ref), so a pair (and the shared [`CDF97`](@ref)) cannot change
+after it is built, and the other filters and parameters downstream packages
+share.  It is an ordinary `AbstractVector` otherwise; `copy` or `collect` gives
+a mutable `Vector`.
 """
 struct ReadOnlyTaps{T} <: AbstractVector{T}
     data::Vector{T}
@@ -40,7 +41,7 @@ Base.size(t::ReadOnlyTaps) = size(t.data)
 Base.IndexStyle(::Type{<:ReadOnlyTaps}) = IndexLinear()
 Base.@propagate_inbounds Base.getindex(t::ReadOnlyTaps, i::Int) = t.data[i]
 Base.setindex!(::ReadOnlyTaps, v, i::Int) =
-    throw(ArgumentError("the taps of a FilterPair are read-only; build a new FilterPair instead"))
+    throw(ArgumentError("a ReadOnlyTaps vector (such as the taps of a FilterPair) is read-only; build a new object from a modified copy instead"))
 Base.copy(t::ReadOnlyTaps) = copy(t.data)
 
 """

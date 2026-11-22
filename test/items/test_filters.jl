@@ -10,6 +10,8 @@ end
     using MultiscaleFilterBanks: FilterPair, CDF97
     @test eltype(CDF97) == Float64
     @test eltype(FilterPair([1.0f0], [1.0f0])) == Float32
+    @test_throws "the analysis filter h is empty" FilterPair(Float64[], [1.0])
+    @test_throws "the synthesis filter g is empty" FilterPair([1.0], Float64[])
 end
 
 @testitem "FilterPair type promotion" tags = [:filters] begin

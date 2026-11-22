@@ -87,7 +87,11 @@ taps are equal.
 struct FilterPair{T <: AbstractFloat}
     h::ReadOnlyTaps{T}   # analysis (low-pass)
     g::ReadOnlyTaps{T}   # synthesis (low-pass)
-    FilterPair{T}(h, g) where {T <: AbstractFloat} = new{T}(ReadOnlyTaps{T}(h), ReadOnlyTaps{T}(g))
+    function FilterPair{T}(h, g) where {T <: AbstractFloat}
+        isempty(h) && throw(ArgumentError("FilterPair: the analysis filter h is empty"))
+        isempty(g) && throw(ArgumentError("FilterPair: the synthesis filter g is empty"))
+        return new{T}(ReadOnlyTaps{T}(h), ReadOnlyTaps{T}(g))
+    end
 end
 
 FilterPair(h::AbstractVector, g::AbstractVector) = FilterPair{float(promote_type(eltype(h), eltype(g)))}(h, g)

@@ -145,7 +145,8 @@ Other keywords:
   masks `Aᵢ` and synthesis masks `Aᵢ`, `post = 1 / Σᵢ Aᵢ²` makes the
   synthesis invert the analysis (the canonical dual frame).
 - `pbwd`, `scale`: an unnormalized inverse plan (`plan_brfft`, `plan_bfft`) and
-  its normalization `1 / N` (`N` the number of data samples); the analysis then
+  its normalization `1 / N` (`N` the number of data samples; `scale` is valid
+  only with `pbwd`); the analysis then
   folds `scale` into its masked products instead of calling `pinv`, which saves
   a pass per output.  The synthesis folds it into the post-factor, or without
   one into every mask whose terms add to its sum (the bank synthesis masks,
@@ -239,9 +240,11 @@ Base.@constprop :aggressive function MaskBankEngine(
     end
     post === nothing || (_fits_grid(post, X) && applicable(mask_scale!, X, post)) ||
         throw(ArgumentError("the post-factor must be a mask with a mask_scale! method on the grid of size $(size(X))"))
+    pbwd === nothing && scale != 1 &&
+        throw(ArgumentError("`scale` applies only with `pbwd` (the synthesis' unnormalized inverse FFT); got scale = $(scale) without it"))
     planner === nothing || (pbwd !== nothing && output !== nothing) ||
         throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
-    s = real(eltype(X))(pbwd === nothing ? 1 : scale)
+    s = real(eltype(X))(scale)
     fold = pbwd !== nothing && _folds_scale(X, s, post, pyramid_syn, coarse_syn, banks)
     nt = tasks === nothing ? n_tasks(X, length(items)) : min(Int(tasks), n_tasks(X, length(items)))
     chunked = planner !== nothing

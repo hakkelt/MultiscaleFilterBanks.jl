@@ -293,6 +293,7 @@ end
     @test Z[7] == 28.0 + 14.0 && Z[1] == 0
     @test_throws DimensionMismatch mask_apply!(zeros(ComplexF64, 3, 4), M, zeros(ComplexF64, 3, 4))
     P = ProductMask([1.0, 2.0, 3.0, 4.0], [1.0 0.5 0.0])
+    @test_throws "ProductMask needs at least one factor" ProductMask()
     mask_apply!(Z, P, X)
     @test Z ≈ [1.0, 2.0, 3.0, 4.0] .* [1.0 0.5 0.0] .* X
 
@@ -601,6 +602,7 @@ end
     @test_throws "names bank 2 of 1" build([MaskItem((1,), 0, 2, 1)])
     @test_throws "names channel 3 of bank 1" build([MaskItem((1,), 0, 1, 3)])
     @test_throws "not both" build([MaskItem((1,), 1, 1, 1)]; pyramid, groups = [m, m])
+    @test_throws "`scale` applies only with `pbwd`" build([MaskItem((1,), 0, 1, 1)]; scale = 0.5)
     @test_throws "a synthesis mask per analysis mask" MaskBank([m], [m, m])
     @test MaskBank([m]).syn === MaskBank([m]).ana || MaskBank([m]).syn == [m]
 end

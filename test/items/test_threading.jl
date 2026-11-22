@@ -106,6 +106,14 @@ end
     acc = zeros(8)
     @test_throws "a partial of size (4,) does not match acc of size (8,)" add_partials!(acc, [ones(8), ones(4)])
     @test acc == zeros(8)
+    # Any task cap gives the same sum; the cap must be positive.
+    parts = [randn(rng, 100_000) for _ in 1:3]
+    acc = randn(rng, 100_000)
+    expect = acc .+ sum(parts)
+    for tasks in (1, 2, Int32(64))
+        @test add_partials!(copy(acc), parts; tasks) ≈ expect
+    end
+    @test_throws "tasks must be ≥ 1, got 0" add_partials!(copy(acc), parts; tasks = 0)
     @test_throws DimensionMismatch chunked_sum!((a, r, _) -> nothing, zeros(8), [zeros(4)], 2; threaded = true)
 end
 

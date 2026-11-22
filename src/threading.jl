@@ -164,7 +164,8 @@ const _CHUNK_ERROR_LOCK = ReentrantLock()
 A sum over `1:n` split like [`foreach_chunk`](@ref) into `length(partials) + 1`
 tasks: `f(a, range, t)` adds the terms of its chunk into `a`, which is `acc` for
 the first task and the zeroed `partials[t - 1]` for the others.  The partials are
-then added into `acc` ([`add_partials!`](@ref)).
+then added into `acc` ([`add_partials!`](@ref)) on the same number of tasks, so
+`length(partials) + 1` bounds the tasks of the whole call.
 """
 function chunked_sum!(f::F, acc::AbstractArray, partials::AbstractVector, n::Integer; threaded::Bool = true) where {F}
     nt = length(partials) + 1
@@ -172,22 +173,26 @@ function chunked_sum!(f::F, acc::AbstractArray, partials::AbstractVector, n::Int
         a = t == 1 ? acc : fill!(partials[t - 1], zero(eltype(acc)))
         f(a, range, t)
     end
-    threaded && nt > 1 && add_partials!(acc, partials)
+    threaded && nt > 1 && add_partials!(acc, partials; tasks = nt)
     return acc
 end
 
 """
-    add_partials!(acc, partials; threaded::Bool = true) -> acc
+    add_partials!(acc, partials; threaded::Bool = true, tasks::Integer = Threads.nthreads()) -> acc
 
 `acc .+= sum(partials)`; every partial must have the size of `acc`.  For host arrays each task takes a contiguous slice of
 `acc` and adds every partial into it one cache-sized block at a time, so `acc` is
-read and written once; `threaded = false` keeps it on one task.
+read and written once, on at most `tasks` tasks; `threaded = false` keeps it on
+one task.
 """
-add_partials!(acc::AbstractArray, partials::AbstractVector; threaded::Bool = true) = _add_partials!(acc, partials, threaded)
+function add_partials!(acc::AbstractArray, partials::AbstractVector; threaded::Bool = true, tasks::Integer = Threads.nthreads())
+    tasks >= 1 || throw(ArgumentError("add_partials!: tasks must be ≥ 1, got $(tasks)"))
+    return _add_partials!(acc, partials, threaded, Int(tasks))
+end
 
-_add_partials!(acc::AbstractArray, partials::AbstractVector, threaded::Bool) = (foreach(a -> (acc .+= a), partials); acc)
+_add_partials!(acc::AbstractArray, partials::AbstractVector, ::Bool, ::Int) = (foreach(a -> (acc .+= a), partials); acc)
 
-function _add_partials!(acc::Array, partials::AbstractVector{<:Array}, threaded::Bool)
+function _add_partials!(acc::Array, partials::AbstractVector{<:Array}, threaded::Bool, tasks::Int)
     isempty(partials) && return acc
     # The loop below indexes the partials by acc's indices without bounds checks.
     for a in partials
@@ -195,7 +200,7 @@ function _add_partials!(acc::Array, partials::AbstractVector{<:Array}, threaded:
             throw(DimensionMismatch("add_partials!: a partial of size $(size(a)) does not match acc of size $(size(acc))"))
     end
     n = length(acc)
-    nt = threaded ? max(1, min(Threads.nthreads(), n >> 13)) : 1
+    nt = threaded ? max(1, min(tasks, Threads.nthreads(), n >> 13)) : 1
     foreach_chunk(n, nt; threaded) do range, _
         for lo in first(range):_ADD_BLOCK:last(range)
             block = lo:min(lo + _ADD_BLOCK - 1, last(range))

@@ -795,8 +795,8 @@ function _mask_bank_inverse_both!(x, coeffs, e::MaskBankEngine, threaded::Bool)
         _inverse_both_items!(coeffs, e, range, t)
     end
     if threaded && nt > 1
-        add_partials!(e.X, e.partials)
-        add_partials!(e.X2, e.partials2)
+        add_partials!(e.X, e.partials; tasks = nt)
+        add_partials!(e.X2, e.partials2; tasks = nt)
     end
     return _finish_both!(x, coeffs, e)
 end

@@ -719,7 +719,11 @@ function _space_sum!(S, coeffs, e::MaskBankEngine, r::UnitRange{Int}, c::Int)
         src = _stored(mask_bank_storage(coeffs), coeffs, e, r)
         if src !== nothing
             B = reshape(src, length(S), length(r))
-            vec(S) .= _channel_row_sum.(Ref(B), axes(B, 1), c)
+            if c == 0
+                vec(S) .= _row_sum.(Ref(B), axes(B, 1))
+            else
+                vec(S) .= _channel_row_sum.(Ref(B), axes(B, 1), c)
+            end
             return S
         end
     end
@@ -745,12 +749,21 @@ function _space_sum_both!(R1, R2, coeffs, e::MaskBankEngine, r::UnitRange{Int})
     return R2
 end
 
-# Σⱼ channel c of B[i, j] (c = 0: of B[i, j]); the row i lies in B (it is one of its axes).
+# Σⱼ channel c of B[i, j]; the row i lies in B (it is one of its axes).
 function _channel_row_sum(B, i, c::Int)
-    s = c == 0 ? zero(eltype(B)) : zero(real(eltype(B)))
+    s = zero(real(eltype(B)))
     for j in axes(B, 2)
         v = @inbounds B[i, j]
-        s += c == 0 ? v : c == 1 ? real(v) : imag(v)
+        s += c == 1 ? real(v) : imag(v)
+    end
+    return s
+end
+
+# Σⱼ B[i, j]; the row i lies in B.
+function _row_sum(B, i)
+    s = zero(eltype(B))
+    for j in axes(B, 2)
+        s += @inbounds B[i, j]
     end
     return s
 end

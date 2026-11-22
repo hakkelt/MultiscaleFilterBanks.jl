@@ -14,6 +14,12 @@
     @test clamp_idx(1 + 2 * (n - 1), n, Val(:symmetric)) == 1
 end
 
+@testitem "clamp_idx rejects other modes and index types" tags = [:primitives] begin
+    using MultiscaleFilterBanks: clamp_idx
+    @test_throws "unknown boundary mode :reflect; use :symmetric, :periodic or :zero" clamp_idx(1, 4, Val(:reflect))
+    @test_throws "i and n must be `Int`, got Int32 and Int64" clamp_idx(Int32(1), 4, Val(:symmetric))
+end
+
 @testitem "clamp_idx periodic" tags = [:primitives] begin
     using MultiscaleFilterBanks: clamp_idx
     n = 5

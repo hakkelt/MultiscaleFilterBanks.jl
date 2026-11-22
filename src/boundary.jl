@@ -10,6 +10,8 @@ length `n`:
 - `:zero`: `i` unchanged; the caller treats indices outside `1:n` as zeros.
 
 The mode is a `Val` so each caller is specialized, with no per-sample dispatch.
+`i` and `n` are `Int`; any other mode, or other index types, throw an
+`ArgumentError`.
 
 ```jldoctest
 julia> using MultiscaleFilterBanks: clamp_idx
@@ -42,4 +44,10 @@ end
 
 @inline function clamp_idx(i::Int, n::Int, ::Val{:zero})::Int
     return i
+end
+
+function clamp_idx(i, n, ::Val{B}) where {B}
+    B in (:symmetric, :periodic, :zero) &&
+        throw(ArgumentError("clamp_idx: i and n must be `Int`, got $(typeof(i)) and $(typeof(n))"))
+    throw(ArgumentError("unknown boundary mode $(repr(B)); use :symmetric, :periodic or :zero"))
 end

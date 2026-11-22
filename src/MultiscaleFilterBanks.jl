@@ -21,11 +21,13 @@ documents every name below.
 - Threading: `loop_threaded`, `foreach_chunk`, `chunked_sum!`,
   `add_partials!`, `n_tasks`, `with_fftw_threads`.
 - Element types and boundaries: `data_eltype`, `filter_eltype`, `clamp_idx`.
+- Host or device: `is_device_array`, `storage_array`, `storage_type`.
 """
 module MultiscaleFilterBanks
 
 using Compat: @compat
 using FastBroadcast: @..
+using GPUArraysCore: AbstractGPUArray
 using LinearAlgebra: mul!
 using Polyester: @batch
 using NestedThreading: NestedThreading
@@ -35,6 +37,7 @@ include("types.jl")
 include("filter_utils.jl")
 include("cdf97.jl")
 include("boundary.jl")
+include("device.jl")
 include("atrous.jl")
 include("masks.jl")
 include("mask_bank.jl")
@@ -51,6 +54,7 @@ end
     is_last_axis_slice,
     loop_threaded, foreach_chunk, chunked_sum!, add_partials!, n_tasks, with_fftw_threads,
     even_chunks, leading_slices, DEFAULT_CHUNK_SAMPLES,
-    data_eltype, filter_eltype, clamp_idx
+    data_eltype, filter_eltype, clamp_idx,
+    is_device_array, storage_array, storage_type
 
 end # module

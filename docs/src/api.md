@@ -81,3 +81,11 @@ data_eltype
 filter_eltype
 clamp_idx
 ```
+
+## Host or device
+
+```@docs
+is_device_array
+storage_array
+storage_type
+```

@@ -42,7 +42,8 @@ their own.
   ([`foreach_chunk`](@ref)) and the thread budget it shares with
   NestedThreading.jl ([`loop_threaded`](@ref)).
 - **Utilities**: element-type rules for real filters on real or complex data
-  ([`data_eltype`](@ref)) and boundary extension ([`clamp_idx`](@ref)).
+  ([`data_eltype`](@ref)), boundary extension ([`clamp_idx`](@ref)), and whether
+  an array's data lives on a device ([`is_device_array`](@ref)).
 
 The [Theory](@ref theory) page explains the filters, the pyramid and the engine
 with figures. The [API Reference](api.md) lists everything.

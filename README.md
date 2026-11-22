@@ -82,8 +82,8 @@ The downstream packages take the pair as a parameter, e.g.
   dimension and on CPU or GPU arrays.
 - **Threading**: the threaded loop over independent subbands and the resolution
   of the transforms' `threaded` keyword.
-- **Utilities**: element-type rules for real filters on real or complex data, and
-  boundary extension.
+- **Utilities**: element-type rules for real filters on real or complex data,
+  boundary extension, and whether an array's data lives on a device.
 
 The [theory page](https://hakkelt.github.io/MultiscaleFilterBanks.jl/stable/theory/)
 explains the filters, the pyramid and the engine with figures, and the

@@ -108,11 +108,13 @@ real data), in any dimension.
   `nothing` (the default) for an engine without a lowpass, which then never
   reads `mask_bank_coarse`.
 
-Each mask is a dense array the size of `X`, a [`SparseMask`](@ref), a
+Each mask is a dense array with the axes of `X`, a [`SparseMask`](@ref), a
 [`ProductMask`](@ref), or any mask kind with [`mask_apply!`](@ref) and
 [`mask_accumulate!`](@ref) methods; the constructor checks that every mask fits
 the grid of `X`, and that the items name existing pyramid masks, banks and
-channels.
+channels.  The data and every output the engine reads or writes must be indexed
+from 1 (an `ArgumentError` otherwise): the plans and the buffers are, so an
+array with offset axes is rejected rather than read as if it were 1-based.
 
 With `X̂` the input spectrum, output `(g, b, k)` is
 `ifft(banks[b].ana[k] · pyramid.ana[g] · X̂)` and the lowpass is
@@ -341,6 +343,14 @@ _set_channel!(out, R, c::Int) = c == 1 ? (@.. out = complex(R, zero(R))) : (@.. 
 
 _n_engine_tasks(e::MaskBankEngine) = length(e.buffers)
 
+# Every array the engine reads or writes must be indexed from 1: the plans check
+# only sizes, and the channel copies (`@..`) index linearly, so an offset array
+# would be read as if it were 1-based.
+_on_grid(e::MaskBankEngine, A) = (Base.require_one_based_indexing(A); A)
+
+_subband(e::MaskBankEngine, coeffs, index) = _on_grid(e, mask_bank_subband(coeffs, index))
+_coarse(e::MaskBankEngine, coeffs) = _on_grid(e, mask_bank_coarse(coeffs))
+
 """
     mask_bank_subband(coeffs, index)
 
@@ -396,7 +406,7 @@ _is_slice_view(storage, A, i) = false
 function _stored(storage, coeffs, e::MaskBankEngine, items::UnitRange{Int})
     storage === nothing && return nothing
     for i in items
-        is_last_axis_slice(storage, mask_bank_subband(coeffs, e.items[i].index), i) || return nothing
+        is_last_axis_slice(storage, _subband(e, coeffs, e.items[i].index), i) || return nothing
     end
     return selectdim(storage, ndims(storage), items)
 end
@@ -410,6 +420,7 @@ an enclosing NestedThreading budget forbids it ([`loop_threaded`](@ref)).
 Allocates nothing.
 """
 function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine; threaded::Bool = true)
+    _on_grid(e, x)
     threaded = loop_threaded(threaded)
     e.batch === nothing || e.batch.X2 === nothing || return _mask_bank_forward_split!(coeffs, x, e, e.batch)
     _flat_split(e) && return _mask_bank_forward_both!(coeffs, x, e, threaded)
@@ -425,7 +436,7 @@ function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine; threade
         if e.coarse_ana !== nothing
             Z = e.buffers[1]
             mask_apply!(Z, e.coarse_ana, e.X, e.scale)
-            _store!(mask_bank_coarse(coeffs), e, 1, c, Z)
+            _store!(_coarse(e, coeffs), e, 1, c, Z)
         end
     end
     return coeffs
@@ -447,7 +458,7 @@ function _mask_bank_forward_items!(coeffs, e::MaskBankEngine, range, t::Int, c::
         for n in range
             it = e.items[n]
             _scaled_apply!(Z, e.banks[it.bank].ana[it.channel], e.X, e.sbox)
-            _emit(coeffs, it.index, _store!(mask_bank_subband(coeffs, it.index), e, t, c, Z))
+            _emit(coeffs, it.index, _store!(_subband(e, coeffs, it.index), e, t, c, Z))
         end
         return coeffs
     end
@@ -460,7 +471,7 @@ function _mask_bank_forward_items!(coeffs, e::MaskBankEngine, range, t::Int, c::
             _bandpass!(Y, e, g)
         end
         mask_apply!(Z, e.banks[it.bank].ana[it.channel], Y)
-        _emit(coeffs, it.index, _store!(mask_bank_subband(coeffs, it.index), e, t, c, Z))
+        _emit(coeffs, it.index, _store!(_subband(e, coeffs, it.index), e, t, c, Z))
     end
     return coeffs
 end
@@ -474,7 +485,7 @@ function _mask_bank_forward_both!(coeffs, x, e::MaskBankEngine, threaded::Bool)
     foreach_chunk(length(e.items), _n_engine_tasks(e); threaded) do range, t
         _forward_both_items!(coeffs, e, range, t)
     end
-    e.coarse_ana === nothing || _coarse_both!(mask_bank_coarse(coeffs), e)
+    e.coarse_ana === nothing || _coarse_both!(_coarse(e, coeffs), e)
     return coeffs
 end
 
@@ -515,7 +526,7 @@ function _forward_both_items!(coeffs, e::MaskBankEngine, range, t::Int)
             mask_apply!(Z, H, Y2)
         end
         mul!(R2, e.pbwd, Z)
-        out = mask_bank_subband(coeffs, it.index)
+        out = _subband(e, coeffs, it.index)
         @.. out = complex(R1, R2)
         _emit(coeffs, it.index, out)
     end
@@ -543,6 +554,7 @@ multiplied by the engine's `post` factor, if any, before the inverse FFT.
 Allocates nothing.
 """
 function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine; threaded::Bool = true)
+    _on_grid(e, x)
     threaded = loop_threaded(threaded)
     _flat_split(e) && !_chunked_synthesis(e.batch) && return _mask_bank_inverse_both!(x, coeffs, e, threaded)
     acc = e.X
@@ -557,7 +569,7 @@ function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine; threade
         end
         if e.coarse_syn !== nothing
             F = e.buffers[1]
-            _load!(F, e, 1, c, mask_bank_coarse(coeffs))
+            _load!(F, e, 1, c, _coarse(e, coeffs))
             _accumulate!(acc, e.coarse_syn, F, _sum_scale(e))
         end
         _post!(acc, e.post, e)
@@ -603,7 +615,7 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
     if e.pyramid_syn === nothing
         for n in range
             it = e.items[n]
-            _load!(F, e, t, c, mask_bank_subband(coeffs, it.index))
+            _load!(F, e, t, c, _subband(e, coeffs, it.index))
             _accumulate!(acc, e.banks[it.bank].syn[it.channel], F, _sum_scale(e))
         end
         return acc
@@ -620,7 +632,7 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
             fill!(Y, zero(eltype(Y)))
             for n in r
                 it = e.items[n]
-                _load!(F, e, t, c, mask_bank_subband(coeffs, it.index))
+                _load!(F, e, t, c, _subband(e, coeffs, it.index))
                 mask_accumulate!(Y, e.banks[it.bank].syn[it.channel], F)
             end
             _add_masked!(acc, P, Y, e)
@@ -666,6 +678,8 @@ Runs in the calling task, one output at a time also on an engine with a
 so `out` is written once per output.  Allocates nothing.
 """
 function mask_bank_stream_forward!(f, out::AbstractArray, x::AbstractArray, e::MaskBankEngine)
+    _on_grid(e, out)
+    _on_grid(e, x)
     sink = _Sink(f, out)
     n = length(e.items)
     if e.X2 !== nothing
@@ -694,6 +708,7 @@ reuse one buffer.  Runs in the calling task; a split-complex engine reads both
 channels of each output together.  Allocates nothing beyond what `source` does.
 """
 function mask_bank_stream_inverse!(source, x::AbstractArray, e::MaskBankEngine)
+    _on_grid(e, x)
     e.X2 === nothing || return _mask_bank_inverse_both!(x, _Source(source), e, false)
     return mask_bank_inverse!(x, _Source(source), e; threaded = false)
 end
@@ -728,7 +743,7 @@ function _space_sum!(S, coeffs, e::MaskBankEngine, r::UnitRange{Int}, c::Int)
         end
     end
     for n in r
-        _sum_channel!(S, mask_bank_subband(coeffs, e.items[n].index), c, n == first(r))
+        _sum_channel!(S, _subband(e, coeffs, e.items[n].index), c, n == first(r))
     end
     return S
 end
@@ -742,7 +757,7 @@ function _space_sum_both!(R1, R2, coeffs, e::MaskBankEngine, r::UnitRange{Int})
         return _space_sum!(R2, coeffs, e, r, 2)
     end
     for n in r
-        out = mask_bank_subband(coeffs, e.items[n].index)
+        out = _subband(e, coeffs, e.items[n].index)
         _sum_channel!(R1, out, 1, n == first(r))
         _sum_channel!(R2, out, 2, n == first(r))
     end
@@ -851,7 +866,7 @@ end
 function _accumulate_both!(Y1, Y2, coeffs, e::MaskBankEngine, r, F, R1, R2, sbox)
     for n in r
         it = e.items[n]
-        out = mask_bank_subband(coeffs, it.index)
+        out = _subband(e, coeffs, it.index)
         H = e.banks[it.bank].syn[it.channel]
         _get_channel!(R1, out, 1)
         _accumulate!(Y1, H, mul!(F, e.pfwd, R1), sbox)
@@ -865,7 +880,7 @@ end
 function _finish_both!(x, coeffs, e::MaskBankEngine)
     F, R1, R2 = e.buffers[1], e.rbufs[1], e.rbufs2[1]
     if e.coarse_syn !== nothing
-        low = mask_bank_coarse(coeffs)
+        low = _coarse(e, coeffs)
         _get_channel!(R1, low, 1)
         _accumulate!(e.X, e.coarse_syn, mul!(F, e.pfwd, R1), _sum_scale(e))
         _get_channel!(R2, low, 2)
@@ -1126,7 +1141,7 @@ function _mask_bank_forward_batched!(coeffs, e::MaskBankEngine, bt::_MaskBankBat
             _set_channel!(dst, Rn, c)
         else
             for (j, i) in enumerate(ch.items)
-                _put!(mask_bank_subband(coeffs, e.items[i].index), selectdim(Rn, ndims(Rn), j), e.rbufs, c)
+                _put!(_subband(e, coeffs, e.items[i].index), selectdim(Rn, ndims(Rn), j), e.rbufs, c)
             end
         end
     end
@@ -1154,7 +1169,7 @@ function _mask_bank_forward_split!(coeffs, x, e::MaskBankEngine, bt::_MaskBankBa
             @.. dst = complex(R1, R2)
         else
             for (j, i) in enumerate(ch.items)
-                out = mask_bank_subband(coeffs, e.items[i].index)
+                out = _subband(e, coeffs, e.items[i].index)
                 a, b = selectdim(R1, ndims(R1), j), selectdim(R2, ndims(R2), j)
                 @.. out = complex(a, b)
             end
@@ -1164,7 +1179,7 @@ function _mask_bank_forward_split!(coeffs, x, e::MaskBankEngine, bt::_MaskBankBa
         Z = e.buffers[1]
         for (c, S) in ((1, e.X), (2, bt.X2))
             mask_apply!(Z, e.coarse_ana, S, e.scale)
-            _store!(mask_bank_coarse(coeffs), e, 1, c, Z)
+            _store!(_coarse(e, coeffs), e, 1, c, Z)
         end
     end
     return coeffs
@@ -1221,7 +1236,7 @@ function _mask_bank_inverse_batched!(acc, coeffs, e::MaskBankEngine, bt::_MaskBa
                 _get_channel!(Rn, src, c)
             else
                 for (j, i) in enumerate(ch.items)
-                    _take!(selectdim(Rn, ndims(Rn), j), mask_bank_subband(coeffs, e.items[i].index), e.rbufs, c)
+                    _take!(selectdim(Rn, ndims(Rn), j), _subband(e, coeffs, e.items[i].index), e.rbufs, c)
                 end
             end
             src = Rn

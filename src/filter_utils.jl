@@ -3,6 +3,7 @@
 
 Insert `factor - 1` zeros between every tap of `h`.  If `h` has frequency
 response ``H(ω)``, the result has response ``H(\\text{factor}\\,ω)``.
+`h` must be indexed from 1: taps are placed by position.
 
 This is the filter upsampling of the *algorithme à trous* ("with holes") [1]:
 level ``j`` of an undecimated pyramid filters with the level-1 filters upsampled by
@@ -40,11 +41,9 @@ julia> upsample_filter([1.0, 2.0, 3.0], 2)
 function upsample_filter(h::AbstractVector{T}, factor::Integer)::Vector{T} where {T}
     factor = Int(factor)
     factor >= 1 || throw(ArgumentError("factor must be ≥ 1"))
-    factor == 1 && return copy(h)
-    n = length(h)
-    out = zeros(T, factor * (n - 1) + 1)
-    @inbounds for k in 1:n
-        out[(k - 1) * factor + 1] = h[k]
-    end
+    Base.require_one_based_indexing(h)
+    factor == 1 && return Vector{T}(h)
+    out = zeros(T, factor * (length(h) - 1) + 1)
+    copyto!(view(out, 1:factor:length(out)), h)
     return out
 end

@@ -11,7 +11,8 @@
 
 A mask on a grid of size `dims` that is zero off its support: the values `val`
 at the linear indices `idx` (distinct, within the grid); `dims` is a tuple of
-integers.  `idx` and `val` may be device arrays; the indices are checked once,
+integers.  The grid is 1-based: the mask applies only to arrays with one-based
+axes.  `idx` and `val` may be device arrays; the indices are checked once,
 here.  `SparseMask{N, I, V}(dims, idx, val)` converts the arguments to those
 types.
 
@@ -110,12 +111,16 @@ function mask_scale! end
 # Dense masks.  The products are `@..` (FastBroadcast): Base's broadcast checks
 # every axis for a singleton at run time, which keeps these same-size products
 # from vectorizing.  Device arrays fall back to Base's broadcast.
-mask_apply!(Z, M::AbstractArray, X) = (@.. Z = M * X; Z)
-mask_apply!(Z, M::AbstractArray, X, s) = (@.. Z = s * M * X; Z)
-mask_accumulate!(A, M::AbstractArray, F) = (@.. A += M * F; A)
-mask_accumulate!(A, M::AbstractArray, F, s) = (@.. A += s * M * F; A)
-mask_scale!(A, M::AbstractArray) = (@.. A = M * A; A)
-mask_scale!(A, M::AbstractArray, s) = (@.. A = s * M * A; A)
+# `@..` checks sizes but not axes: an offset array would be read as if it were 1-based.
+mask_apply!(Z, M::AbstractArray, X) = (_check_axes(Z, M, X); @.. Z = M * X; Z)
+mask_apply!(Z, M::AbstractArray, X, s) = (_check_axes(Z, M, X); @.. Z = s * M * X; Z)
+mask_accumulate!(A, M::AbstractArray, F) = (_check_axes(A, M, F); @.. A += M * F; A)
+mask_accumulate!(A, M::AbstractArray, F, s) = (_check_axes(A, M, F); @.. A += s * M * F; A)
+mask_scale!(A, M::AbstractArray) = (_check_axes(A, M, A); @.. A = M * A; A)
+mask_scale!(A, M::AbstractArray, s) = (_check_axes(A, M, A); @.. A = s * M * A; A)
+
+_check_axes(A, M, B) = axes(A) == axes(M) == axes(B) ||
+    throw(DimensionMismatch("a dense mask with axes $(axes(M)) applied to arrays with axes $(axes(A)) and $(axes(B))"))
 
 mask_apply!(Z, ::IdentityMask, X) = (@.. Z = X; Z)
 mask_apply!(Z, ::IdentityMask, X, s) = (@.. Z = s * X; Z)
@@ -162,8 +167,13 @@ function mask_scale!(A, M::SparseMask, s)
     return A
 end
 
-_check_grid(M::SparseMask, A, B) = size(A) == size(B) == M.dims ||
-    throw(DimensionMismatch("a SparseMask on a grid of size $(M.dims) applied to arrays of size $(size(A)) and $(size(B))"))
+# The support holds linear positions on the 1-based grid `M.dims`.
+function _check_grid(M::SparseMask, A, B)
+    Base.require_one_based_indexing(A, B)
+    size(A) == size(B) == M.dims ||
+        throw(DimensionMismatch("a SparseMask on a grid of size $(M.dims) applied to arrays of size $(size(A)) and $(size(B))"))
+    return nothing
+end
 
 # On the host, loops over the support.
 function _gather!(Z::Array, M::SparseMask{<:Any, <:Array, <:Array}, X::Array, s)
@@ -200,7 +210,7 @@ end
 
 # Whether the mask `M` fits the grid of `X` (a mask kind of another package
 # passes unchecked).
-_fits_grid(M::AbstractArray, X) = size(M) == size(X)
+_fits_grid(M::AbstractArray, X) = axes(M) == axes(X)
 _fits_grid(M::SparseMask, X) = M.dims == size(X)
 _fits_grid(M::ProductMask, X) =
     all(f -> ndims(f) <= ndims(X) && all(d -> size(f, d) in (1, size(X, d)), 1:ndims(f)), M.factors)

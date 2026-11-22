@@ -28,11 +28,12 @@ A copy of a vector that cannot be written to: the filter taps of a
 [`FilterPair`](@ref), so a pair (and the shared [`CDF97`](@ref)) cannot change
 after it is built, and the other filters and parameters downstream packages
 share.  It is an ordinary `AbstractVector` otherwise; `copy` or `collect` gives
-a mutable `Vector`.
+a mutable `Vector`.  The vector copied must be indexed from 1, so a filter's
+taps (and the center tap) are placed by position.
 """
 struct ReadOnlyTaps{T} <: AbstractVector{T}
     data::Vector{T}
-    ReadOnlyTaps{T}(v::AbstractVector) where {T} = new{T}(Vector{T}(v))
+    ReadOnlyTaps{T}(v::AbstractVector) where {T} = (Base.require_one_based_indexing(v); new{T}(Vector{T}(v)))
 end
 
 ReadOnlyTaps(v::AbstractVector) = ReadOnlyTaps{eltype(v)}(v)

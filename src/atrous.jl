@@ -39,9 +39,10 @@ nsp_atrous_filters(fp::FilterPair, level::Integer) = nsp_atrous_filters(eltype(f
 
 The discrete-time Fourier transform at `θ` of the filter `f` with its center tap at
 `(length(f) + 1) ÷ 2`: the frequency response of the centered convolution the
-pyramids apply.
+pyramids apply.  `f` must be indexed from 1.
 """
 function centered_dtft(f::AbstractVector, θ::Real)
+    Base.require_one_based_indexing(f)
     c = (length(f) + 1) ÷ 2
     return sum(f[l] * cis(-θ * (l - c)) for l in eachindex(f))
 end

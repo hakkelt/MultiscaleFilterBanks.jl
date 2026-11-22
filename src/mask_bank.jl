@@ -83,7 +83,9 @@ MaskBank(ana::AbstractVector) = MaskBank(ana, ana)
 Base.length(b::MaskBank) = length(b.ana)
 
 """
-    MaskBankEngine(banks, items, X; pfwd, pinv, pyramid, groups, lowpass, kwargs...)
+    MaskBankEngine(banks, items, X; pfwd, pinv, pyramid, groups, lowpass, post,
+        split_complex, pbwd, scale, planner, forward_planner, output,
+        chunk_samples, tasks)
 
 The precomputed masks, FFT plans and buffers of a nonsubsampled pyramid followed by
 nonsubsampled directional banks, all on one DFT grid (the `rfft` half-space for
@@ -121,8 +123,7 @@ With `X̂` the input spectrum, output `(g, b, k)` is
 `ifft(lowpass[1] · X̂)`; the synthesis sums the outputs back with the `syn` masks.
 [`mask_bank_forward!`](@ref) and [`mask_bank_inverse!`](@ref) run the engine.
 An engine's buffers serve one call at a time: tasks that run transforms
-concurrently need an engine each.
-The constructor allocates one FFT buffer per task: [`n_tasks`](@ref) tasks, or
+concurrently need an engine each.  The constructor allocates one FFT buffer per task: [`n_tasks`](@ref) tasks, or
 at most `tasks` when that keyword is given, which bounds the buffers' memory
 (and the threads a call uses) on a machine with many threads.
 
@@ -142,7 +143,9 @@ Other keywords:
   paths both channels of an output together, with a second spectrum, group
   buffer and real buffer: those of task 2 when the engine has two tasks or
   more, else three more arrays.  The chunked paths plan from stacks of real
-  outputs (`R` below is real).
+  outputs.
+- `chunk_samples`: with `planner`, the most spectrum samples in a chunk of outputs
+  (default [`DEFAULT_CHUNK_SAMPLES`](@ref)).
 - `post`: a mask with a [`mask_scale!`](@ref) method (dense, [`SparseMask`](@ref),
   [`ProductMask`](@ref) or [`IdentityMask`](@ref)) multiplying the synthesis sum
   before its inverse FFT, or `nothing` (the default) for none.  With analysis
@@ -182,6 +185,44 @@ Other keywords:
   measures the best chunk length on the device.
   Leave `planner` unset for host arrays, where the threaded loop over outputs
   is faster.
+
+# Examples
+A one-dimensional engine for real data of length 8, on the half spectrum of
+`rfft`: one directional bank with a single channel and a lowpass whose squared
+masks sum to one, so the synthesis returns the input.  The coefficient container
+is any type with a [`mask_bank_subband`](@ref) method; the lowpass is its
+`coarse` field.
+
+```jldoctest
+julia> using MultiscaleFilterBanks: MaskBankEngine, MaskBank, MaskItem, mask_bank_forward!, mask_bank_inverse!
+
+julia> using FFTW
+
+julia> struct Bands
+           band::Vector{Float64}
+           coarse::Vector{Float64}
+       end
+
+julia> MultiscaleFilterBanks.mask_bank_subband(c::Bands, index) = c.band;
+
+julia> x = Float64.(1:8); X = zeros(ComplexF64, 5);
+
+julia> θ = [π / 2 * (k - 1) / 4 for k in 1:5];
+
+julia> engine = MaskBankEngine(
+           [MaskBank([sin.(θ)])], [MaskItem((1,), 1, 1, 1)], X;
+           pfwd = plan_rfft(x), pinv = plan_irfft(X, 8), lowpass = (cos.(θ), cos.(θ)),
+       );
+
+julia> coeffs = Bands(zeros(8), zeros(8));
+
+julia> mask_bank_forward!(coeffs, x, engine);
+
+julia> y = mask_bank_inverse!(zeros(8), coeffs, engine);
+
+julia> y ≈ x
+true
+```
 """
 struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Real, SB <: Ref{S}, PO, RB, X2T, RB2, SP, SBT, TU, BT}
     pyramid_ana::GA             # pyramid masks, input spectrum → bandpass g, or `nothing`
@@ -414,7 +455,10 @@ end
 """
     mask_bank_forward!(coeffs, x, e::MaskBankEngine; threaded::Bool = true) -> coeffs
 
-Analysis of the dense input `x` into the subbands and lowpass of `coeffs`.  With
+Analysis of the dense input `x` (an array of the size the engine's plans were made
+for) into the subbands and lowpass of `coeffs`, a coefficient container whose
+arrays are reached through [`mask_bank_subband`](@ref) and
+[`mask_bank_coarse`](@ref).  With
 `threaded`, the outputs are split between tasks ([`foreach_chunk`](@ref)) unless
 an enclosing NestedThreading budget forbids it ([`loop_threaded`](@ref)).
 Allocates nothing.
@@ -547,8 +591,8 @@ end
 """
     mask_bank_inverse!(x, coeffs, e::MaskBankEngine; threaded::Bool = true) -> x
 
-Synthesis of the subbands and lowpass of `coeffs` into the dense output `x`, the
-inverse of [`mask_bank_forward!`](@ref) for masks that sum to one.  Threaded like
+Synthesis of the subbands and lowpass of `coeffs` into the dense output `x` (an
+array like the analysis input, overwritten), the inverse of [`mask_bank_forward!`](@ref) for masks that sum to one.  Threaded like
 the analysis, with one partial sum per task ([`chunked_sum!`](@ref)), and
 multiplied by the engine's `post` factor, if any, before the inverse FFT.
 Allocates nothing.

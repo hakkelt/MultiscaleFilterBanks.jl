@@ -37,7 +37,7 @@ function even_chunks(n::Integer, k::Integer)
 end
 
 """
-    leading_slices(A::AbstractArray, l::Integer)
+    leading_slices(A::AbstractArray, l::Integer) -> SubArray
 
 A view of the first `l` slices of `A` along its last axis.  Batched FFT plans
 made for a chunk of `l` outputs run on this view of a stack sized for the
@@ -73,11 +73,11 @@ set of per-task buffers for each.
 n_tasks(X::AbstractArray, n::Integer) = max(1, min(_n_fft_tasks(X), Int(n)))
 
 """
-    foreach_chunk(f, n::Integer, nt::Integer; threaded::Bool = true)
+    foreach_chunk(f, n::Integer, nt::Integer; threaded::Bool = true) -> nothing
 
 The threaded loop over independent work items, such as the FFTs of a filter
 bank's subbands.  Calls `f(range, t)` for each of `nt` contiguous, balanced chunks
-of `1:n` in parallel when `threaded`, otherwise `f(1:n, 1)` once.  Index per-task
+of `1:n` in parallel when `threaded` and `nt > 1`, otherwise `f(1:n, 1)` once.  Index per-task
 buffers by the chunk number `t`, never by thread id: they then need no locks and
 the tasks may migrate.  An exception thrown by `f` is rethrown after all chunks
 finish.  Call it with `threaded = loop_threaded(...)` (see [`loop_threaded`](@ref)).
@@ -165,7 +165,8 @@ A sum over `1:n` split like [`foreach_chunk`](@ref) into `length(partials) + 1`
 tasks: `f(a, range, t)` adds the terms of its chunk into `a`, which is `acc` for
 the first task and the zeroed `partials[t - 1]` for the others.  The partials are
 then added into `acc` ([`add_partials!`](@ref)) on the same number of tasks, so
-`length(partials) + 1` bounds the tasks of the whole call.
+`length(partials) + 1` bounds the tasks of the whole call.  With `threaded = false`
+`f(acc, 1:n, 1)` runs once and the partials are not touched.
 """
 function chunked_sum!(f::F, acc::AbstractArray, partials::AbstractVector, n::Integer; threaded::Bool = true) where {F}
     nt = length(partials) + 1
@@ -180,10 +181,11 @@ end
 """
     add_partials!(acc, partials; threaded::Bool = true, tasks::Integer = Threads.nthreads()) -> acc
 
-`acc .+= sum(partials)`; every partial must have the size of `acc`.  For host arrays each task takes a contiguous slice of
-`acc` and adds every partial into it one cache-sized block at a time, so `acc` is
-read and written once, on at most `tasks` tasks; `threaded = false` keeps it on
-one task.
+`acc .+= sum(partials)`; every partial must have the size of `acc` (a
+`DimensionMismatch` otherwise, checked for host arrays).  For host arrays each task takes a contiguous slice
+of `acc` and adds every partial into it one cache-sized block at a time, so `acc`
+is read and written once, on at most `tasks` tasks (`tasks ≥ 1`); `threaded = false`
+keeps it on one task.  Other arrays add one partial at a time by broadcast.
 """
 function add_partials!(acc::AbstractArray, partials::AbstractVector; threaded::Bool = true, tasks::Integer = Threads.nthreads())
     tasks >= 1 || throw(ArgumentError("add_partials!: tasks must be ≥ 1, got $(tasks)"))

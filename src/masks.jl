@@ -45,9 +45,10 @@ Base.size(M::SparseMask) = M.dims
 """
     ProductMask(factors::AbstractArray...)
 
-The pointwise product of `factors`, arrays that broadcast to the grid (each may
-have singleton axes; at least one): a separable or partly separable mask held as its factors,
-never formed at full size.  A [`MaskBankEngine`](@ref) applies it as one fused
+The pointwise product of `factors` (a tuple of arrays, or the arrays as separate
+arguments), arrays that broadcast to the grid (each may have singleton axes; at
+least one, an `ArgumentError` otherwise): a separable or partly separable mask
+held as its factors, never formed at full size.  A [`MaskBankEngine`](@ref) applies it as one fused
 broadcast.
 """
 struct ProductMask{F <: Tuple{Vararg{AbstractArray}}}

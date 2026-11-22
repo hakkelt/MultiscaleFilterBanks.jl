@@ -22,14 +22,29 @@ The real filter precision for data of element type `Td`: `real(float(Td))`
 filter_eltype(::Type{Td}) where {Td <: Number} = real(float(Td))
 
 """
-    ReadOnlyTaps{T} <: AbstractVector{T}
+    ReadOnlyTaps(v::AbstractVector)
+    ReadOnlyTaps{T}(v::AbstractVector)
 
-A copy of a vector that cannot be written to: the filter taps of a
-[`FilterPair`](@ref), so a pair (and the shared [`CDF97`](@ref)) cannot change
-after it is built, and the other filters and parameters downstream packages
-share.  It is an ordinary `AbstractVector` otherwise; `copy` or `collect` gives
-a mutable `Vector`.  The vector copied must be indexed from 1, so a filter's
-taps (and the center tap) are placed by position.
+A copy of the vector `v` (with element type `T`, default `eltype(v)`) that cannot
+be written to: the filter taps of a [`FilterPair`](@ref), so a pair, the shared
+[`CDF97`](@ref) and the other filters downstream packages share cannot change
+after they are built.  Assigning to an element throws an `ArgumentError`.  It is
+an ordinary `AbstractVector` otherwise; `copy` or `collect` gives a mutable
+`Vector`.  `v` must be indexed from 1 (an `ArgumentError` otherwise), so a
+filter's taps and its center tap are placed by position.
+
+```jldoctest
+julia> using MultiscaleFilterBanks: ReadOnlyTaps
+
+julia> t = ReadOnlyTaps([0.25, 0.5, 0.25]);
+
+julia> sum(t), copy(t) isa Vector{Float64}
+(1.0, true)
+
+julia> t[1] = 1.0
+ERROR: ArgumentError: a ReadOnlyTaps vector (such as the taps of a FilterPair) is read-only; build a new object from a modified copy instead
+[...]
+```
 """
 struct ReadOnlyTaps{T} <: AbstractVector{T}
     data::Vector{T}
@@ -46,11 +61,15 @@ Base.setindex!(::ReadOnlyTaps, v, i::Int) =
 Base.copy(t::ReadOnlyTaps) = copy(t.data)
 
 """
-    FilterPair{T}
+    FilterPair(h::AbstractVector, g::AbstractVector)
+    FilterPair{T}(h, g)
 
 A 1-D biorthogonal filter pair holding an analysis (`h`) and synthesis (`g`) low-pass
 filter vector.  Both filters are stored as coefficient vectors whose center tap is at
-index `ceil(Int, length/2)` (1-based Julia indexing).
+index `ceil(Int, length/2)` (1-based Julia indexing).  `T <: AbstractFloat` is the
+element type, by default `float` of the promoted element types of `h` and `g`;
+the fields `h` and `g` are [`ReadOnlyTaps`](@ref).  Empty filters, and filters
+not indexed from 1, throw an `ArgumentError`.
 
 The pair drives the pyramid stage of the downstream transforms: `h` produces the
 coarse approximation, and `g` predicts the input from it, so that the difference

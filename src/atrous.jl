@@ -35,11 +35,22 @@ end
 nsp_atrous_filters(fp::FilterPair, level::Integer) = nsp_atrous_filters(eltype(fp), fp, level)
 
 """
-    centered_dtft(f, θ) -> Complex
+    centered_dtft(f::AbstractVector, θ::Real) -> Complex
 
-The discrete-time Fourier transform at `θ` of the filter `f` with its center tap at
-`(length(f) + 1) ÷ 2`: the frequency response of the centered convolution the
-pyramids apply.  `f` must be indexed from 1.
+The discrete-time Fourier transform `Σₗ f[l] e^{-iθ(l - c)}` of the filter `f` at
+the angular frequency `θ` (radians per sample), with its center tap at
+`c = (length(f) + 1) ÷ 2`: the frequency response of the centered convolution the
+pyramids apply.  `f` must be indexed from 1 (an `ArgumentError` otherwise).
+
+```jldoctest
+julia> using MultiscaleFilterBanks: centered_dtft
+
+julia> centered_dtft([0.25, 0.5, 0.25], 0.0)
+1.0 + 0.0im
+
+julia> centered_dtft([0.25, 0.5, 0.25], π)
+0.0 + 0.0im
+```
 """
 function centered_dtft(f::AbstractVector, θ::Real)
     Base.require_one_based_indexing(f)
@@ -48,11 +59,13 @@ function centered_dtft(f::AbstractVector, θ::Real)
 end
 
 """
-    nsp_responses(fp::FilterPair, J, n; bins = 1:n) -> (a, gh, s)
+    nsp_responses(fp::FilterPair, J::Integer, n::Integer; bins = 1:n) -> (a, gh, s)
 
-The `J`-level nonsubsampled pyramid on one `n`-point DFT axis, as frequency
-responses at the bins `bins` (`ComplexF64` vectors).  With Hⱼ, Gⱼ the responses
-of the level-j à trous pair,
+The `J`-level nonsubsampled pyramid of the filter pair `fp` on one `n`-point DFT
+axis, as frequency responses at the 1-based DFT bins `bins` (a range or vector of
+integers in `1:n`; the default is every bin, pass the half-spectrum bins for real
+data).  The results are vectors of `ComplexF64` vectors, one entry per bin.  With
+Hⱼ, Gⱼ the responses of the level-j à trous pair ([`nsp_atrous_filters`](@ref)),
 
     a[j] = Π_{i<j} Hᵢ  (j ≤ J + 1),   gh[j] = Gⱼ Hⱼ  (j ≤ J),   s[j] = Π_{i<j} Gᵢ  (j ≤ J + 1).
 

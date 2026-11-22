@@ -17,9 +17,11 @@ documents every name below.
 - Nonsubsampled pyramid: `nsp_atrous_filters`, `nsp_responses`, `centered_dtft`.
 - Mask-bank engine: `MaskBankEngine`, `MaskBank`, `MaskItem`, `SparseMask`, `ProductMask`, `IdentityMask`,
   `mask_apply!`, `mask_accumulate!`, `mask_scale!`, `mask_bank_tune`, `mask_bank_forward!`,
-  `mask_bank_inverse!`, `mask_bank_stream_forward!`, `mask_bank_stream_inverse!`, `mask_bank_subband`, `mask_bank_coarse`, `mask_bank_storage`.
+  `mask_bank_inverse!`, `mask_bank_stream_forward!`, `mask_bank_stream_inverse!`, `mask_bank_subband`, `mask_bank_coarse`, `mask_bank_storage`,
+  `is_last_axis_slice`.
 - Threading: `loop_threaded`, `foreach_chunk`, `chunked_sum!`,
   `add_partials!`, `n_tasks`, `with_fftw_threads`.
+- Batching over output stacks: `even_chunks`, `leading_slices`, `DEFAULT_CHUNK_SAMPLES`.
 - Element types and boundaries: `data_eltype`, `filter_eltype`, `clamp_idx`.
 - Host or device: `is_device_array`, `storage_array`, `storage_type`.
 """

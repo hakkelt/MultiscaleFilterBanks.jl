@@ -96,14 +96,14 @@ FFT, so FFTW runs the FFTs on the CPU on `CLArray`s in shared virtual memory
 run on the device. Buffer-backed `CLArray`s do not work.
 
 The test suites run on CUDA; Contourlets.jl's also runs on JLArrays, and runs
-its pyramids on OpenCL. Move a transform's workspace to the device with Adapt.jl
-and pass device arrays, for example with Shearlets.jl:
+its pyramids on OpenCL. Build a transform's workspace from device data and pass
+device arrays, for example with Shearlets.jl:
 
 ```julia
-using Shearlets, CUDA, Adapt
+using Shearlets, CUDA
 
-x = randn(Float32, 256, 256)
+x = CuArray(randn(Float32, 256, 256))
 sys = BandlimitedShearlets(scales = 4)
-ws = Adapt.adapt(CuArray, make_shearlet_workspace(Float32, size(x), sys))
-c = shearlet_forward(CuArray(x), sys; workspace = ws)
+ws = make_workspace(sys, x)      # built on the device, from device data
+c = analyze(sys, x; workspace = ws)
 ```

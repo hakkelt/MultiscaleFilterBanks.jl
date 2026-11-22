@@ -118,6 +118,8 @@ With `X̂` the input spectrum, output `(g, b, k)` is
 `ifft(banks[b].ana[k] · pyramid.ana[g] · X̂)` and the lowpass is
 `ifft(lowpass[1] · X̂)`; the synthesis sums the outputs back with the `syn` masks.
 [`mask_bank_forward!`](@ref) and [`mask_bank_inverse!`](@ref) run the engine.
+An engine's buffers serve one call at a time: tasks that run transforms
+concurrently need an engine each.
 The constructor allocates one FFT buffer per task: [`n_tasks`](@ref) tasks, or
 at most `tasks` when that keyword is given, which bounds the buffers' memory
 (and the threads a call uses) on a machine with many threads.

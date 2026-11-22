@@ -35,7 +35,9 @@ their own.
 - **Mask-bank engine**: [`MaskBankEngine`](@ref) runs a nonsubsampled pyramid
   followed by directional filter banks as pointwise products on the DFT grid, in
   any dimension and on CPU or GPU arrays, with dense, sparse
-  ([`SparseMask`](@ref)) or separable ([`ProductMask`](@ref)) masks.
+  ([`SparseMask`](@ref)) or separable ([`ProductMask`](@ref)) masks.  An
+  engine's buffers serve one call at a time: tasks that run transforms
+  concurrently need an engine each.
 - **Threading**: the threaded loop over independent subbands
   ([`foreach_chunk`](@ref)) and the thread budget it shares with
   NestedThreading.jl ([`loop_threaded`](@ref)).

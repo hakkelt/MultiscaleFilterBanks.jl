@@ -1334,8 +1334,10 @@ _sync(a::AbstractArray) = (copyto!(Vector{eltype(a)}(undef, 1), 1, vec(a), 1, 1)
 # adopting its stacks, so nothing else refers to them).
 function _release!(bt::_MaskBankBatch)
     foreach(_free, bt.stacks)
-    foreach(_free, bt.B)
-    foreach(_free, bt.R)
+    # B, R and R2 hold views of one stack each: free the stacks they view.
+    for s in (bt.B, bt.R, bt.R2)
+        s === nothing || isempty(s) || _free(parent(first(s)))
+    end
     return nothing
 end
 

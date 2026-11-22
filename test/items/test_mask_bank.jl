@@ -158,6 +158,19 @@ end
         @test y_chunked ≈ y_loop
         @test MultiscaleFilterBanks.mask_bank_tune(loop, coeffs, x) === loop
     end
+    # Releasing a chunked path frees the stacks its plans' views live in.
+    let e = MaskBankEngine(
+            deepcopy([bank1, bank2]), items, similar(X);
+            pfwd = plan_rfft(x), pinv = plan_irfft(X, dims[1]), pyramid = MaskBank(ana, syn), lowpass = (ana[2], syn[2]), pbwd = plan_brfft(X, dims[1]), scale = 1 / N,
+            planner, forward_planner = fplanner, output = x, chunk_samples = 2 * length(X)
+        )
+        freed = Ref(0)
+        for A in (parent(first(e.batch.B)), parent(first(e.batch.R)))
+            finalizer(_ -> (freed[] += 1), A)
+        end
+        MultiscaleFilterBanks._release!(e.batch)
+        @test freed[] == 2
+    end
     # A planner without batched plans for these arrays leaves the loop over outputs.
     engine = MaskBankEngine(
         deepcopy([bank1, bank2]), items, similar(X);

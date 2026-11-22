@@ -504,6 +504,36 @@ end
         end
     end
 
+    # A one-channel engine on complex data, with complex plans and full-grid
+    # masks, sums its identity-mask groups in space as complex values.
+    for T in (Float64, Float32)
+        rng = Xoshiro(11)
+        dims = (12, 10)
+        n = 6
+        A = [rand(rng, T, dims...) for _ in 1:n]
+        S = [rand(rng, T, dims...) for _ in 1:3]
+        L = rand(rng, T, dims...)
+        z = complex.(randn(rng, T, dims...), randn(rng, T, dims...))
+        Z = fft(z)
+        ana = Any[sparse(A[1]), A[2], A[3], sparse(A[4]), A[5], A[6]]
+        syn = Any[IdentityMask(), IdentityMask(), A[3], A[4], IdentityMask(), IdentityMask()]
+        items = [MaskItem((k,), k <= 2 ? 1 : k <= 4 ? 2 : 3, 1, k) for k in 1:n]
+        e = MaskBankEngine([MaskBank(ana, syn)], items, similar(Z); pfwd = plan_fft(z), pinv = plan_ifft(Z), groups = S, lowpass = (L, L))
+        @test eltype(e.sbufs[1]) == Complex{T}
+        c = LowCoefficients([zero(z) for _ in 1:n], zero(z))
+        for threaded in (false, true)
+            mask_bank_forward!(c, z, e; threaded)
+            w = zero(z)
+            mask_bank_inverse!(w, c, e; threaded)
+            F = [fft(s) for s in c.subbands]
+            expected = ifft(
+                S[1] .* (F[1] .+ F[2]) .+ S[2] .* (A[3] .* F[3] .+ A[4] .* F[4]) .+ S[3] .* (F[5] .+ F[6]) .+
+                    L .* fft(c.coarse)
+            )
+            @test w ≈ expected rtol = 10 * eps(T)^(3 // 4)
+        end
+    end
+
     # A split-complex engine with pyramid analysis masks runs the threaded paths
     # one channel at a time and streams both channels of an output together;
     # with two tasks, channel 2's streaming buffers are task 2's.

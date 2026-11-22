@@ -202,7 +202,7 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     partials2::Vector{C}        # flat split-complex engines: per task ≥ 2, channel 2's partial synthesis sum;
     groups2::Vector{C}          # split-complex engines with group synthesis masks: per task (as `rbufs2`) channel 2's group sum
     space::SP                   # per group: whether its outputs are summed in space (`IdentityMask`), or `nothing`
-    sbufs::SBT                  # one-channel engines with such groups: per task a real array; else empty
+    sbufs::SBT                  # one-channel engines with such groups: per task an array like the plan's input; else empty
     tuning::TU                  # (planner, forward_planner, output) of the chunked paths, or `nothing`
     batch::BT                   # `_MaskBankBatch`: the analysis in chunks, or `nothing`
 end
@@ -271,7 +271,7 @@ Base.@constprop :aggressive function MaskBankEngine(
         C[similar(X) for _ in 1:nt], gbufs, partials,
         pfwd, pinv, something(pbwd, pinv), s, Ref(s), fold, post, rbufs,
         X2, rbufs2, C[similar(X) for _ in 2:(both ? nt : 1)], groups2,
-        space, [rbuf() for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch
+        space, [similar(X, _input_eltype(pfwd, X), size(pfwd)) for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch
     )
 end
 
@@ -609,7 +609,7 @@ function _mask_bank_inverse_items!(acc, coeffs, e::MaskBankEngine, range, t::Int
         g = e.items[first(r)].pyramid
         P = e.pyramid_syn[g]
         if _in_space(e, g)
-            _space_sum!(S, coeffs, e, r, c)
+            _space_sum!(S, coeffs, e, r, _n_channels(e) == 1 ? 0 : c)
             _add_masked!(acc, P, mul!(F, e.pfwd, S), e)
         else
             fill!(Y, zero(eltype(Y)))
@@ -704,7 +704,7 @@ function _group_runs(e::MaskBankEngine, range::UnitRange{Int})
     end
 end
 
-# S = channel c of the sum of the outputs `e.items[r]`.  On a device, outputs
+# S = channel c of the sum of the outputs `e.items[r]` (c = 0: the whole values).  On a device, outputs
 # stored as consecutive slices of the container's storage are summed by one
 # broadcast over the grid that loops over them, which pays from about 512² on
 # (Shearlets' NSST levels on an A100: 0.35 → 0.60 ms at 256², 0.51 → 0.28 ms
@@ -740,12 +740,12 @@ function _space_sum_both!(R1, R2, coeffs, e::MaskBankEngine, r::UnitRange{Int})
     return R2
 end
 
-# Σⱼ channel c of B[i, j]; the row i lies in B (it is one of its axes).
+# Σⱼ channel c of B[i, j] (c = 0: of B[i, j]); the row i lies in B (it is one of its axes).
 function _channel_row_sum(B, i, c::Int)
-    s = zero(real(eltype(B)))
+    s = c == 0 ? zero(eltype(B)) : zero(real(eltype(B)))
     for j in axes(B, 2)
         v = @inbounds B[i, j]
-        s += c == 1 ? real(v) : imag(v)
+        s += c == 0 ? v : c == 1 ? real(v) : imag(v)
     end
     return s
 end
@@ -758,9 +758,17 @@ _in_space(space::Vector{Bool}, g::Int) = space[g]
 # splits complex data, else its own one (`nothing` without such groups).
 _space_buffer(e::MaskBankEngine, t::Int) = e.rbufs !== nothing ? e.rbufs[t] : isempty(e.sbufs) ? nothing : e.sbufs[t]
 
-# S = channel c of A (`fresh`), else S += it.
+# S = channel c of A (`fresh`), else S += it; c = 0 takes A whole.
 _sum_channel!(S, A, c::Int, fresh::Bool) =
+    c == 0 ? (fresh ? (@.. S = A) : (@.. S += A)) :
     fresh ? _get_channel!(S, A, c) : c == 1 ? (@.. S += real(A)) : (@.. S += imag(A))
+
+# The element type of the plan p's input: `eltype(p)` for an AbstractFFTs plan,
+# else that of real data.
+function _input_eltype(p, X)
+    T = eltype(p)
+    return T <: Number ? T : real(eltype(X))
+end
 
 # Per group, whether all its outputs have the synthesis mask `IdentityMask()`:
 # their spectra are then summed in space, one FFT per group and task; `nothing`

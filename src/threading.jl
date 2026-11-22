@@ -13,7 +13,7 @@ _chunk(n::Int, nt::Int, t::Int) = (div((t - 1) * n, nt) + 1):div(t * n, nt)
 
 Split `1:n` into the fewest contiguous ranges of at most `k` items each, with
 lengths that differ by at most one; empty when `n == 0`.  `k` is clamped to
-`1:n`.
+`1:n`; `n` must be nonnegative.
 
 Batched FFT paths use this to cut a stack of `n` outputs into chunks whose
 largest member sets the size of the batched plan.
@@ -30,6 +30,7 @@ julia> even_chunks(10, 4)
 """
 function even_chunks(n::Integer, k::Integer)
     n, k = Int(n), Int(k)
+    n >= 0 || throw(ArgumentError("even_chunks: n must be ≥ 0, got $(n)"))
     n == 0 && return UnitRange{Int}[]
     nc = cld(n, clamp(k, 1, n))
     return [_chunk(n, nc, q) for q in 1:nc]
@@ -178,7 +179,7 @@ end
 """
     add_partials!(acc, partials; threaded::Bool = true) -> acc
 
-`acc .+= sum(partials)`.  For host arrays each task takes a contiguous slice of
+`acc .+= sum(partials)`; every partial must have the size of `acc`.  For host arrays each task takes a contiguous slice of
 `acc` and adds every partial into it one cache-sized block at a time, so `acc` is
 read and written once; `threaded = false` keeps it on one task.
 """
@@ -188,6 +189,11 @@ _add_partials!(acc::AbstractArray, partials::AbstractVector, threaded::Bool) = (
 
 function _add_partials!(acc::Array, partials::AbstractVector{<:Array}, threaded::Bool)
     isempty(partials) && return acc
+    # The loop below indexes the partials by acc's indices without bounds checks.
+    for a in partials
+        size(a) == size(acc) ||
+            throw(DimensionMismatch("add_partials!: a partial of size $(size(a)) does not match acc of size $(size(acc))"))
+    end
     n = length(acc)
     nt = threaded ? max(1, min(Threads.nthreads(), n >> 13)) : 1
     foreach_chunk(n, nt; threaded) do range, _

@@ -31,6 +31,13 @@
     @test chunked_sum!((a, r, _) -> (a .+= sum(r)), zeros(1), [zeros(1)], Int32(4)) == [10.0]
 end
 
+@testitem "even_chunks" tags = [:primitives] begin
+    using MultiscaleFilterBanks: even_chunks
+    @test even_chunks(0, 3) == UnitRange{Int}[]
+    @test even_chunks(5, 10) == [1:5]
+    @test_throws "n must be ≥ 0, got -3" even_chunks(-3, 2)
+end
+
 @testitem "foreach_chunk rethrows and stays threaded" tags = [:primitives] begin
     using MultiscaleFilterBanks: foreach_chunk
     nt = max(2, Threads.nthreads())
@@ -83,7 +90,7 @@ end
 end
 
 @testitem "add_partials! host and generic paths" tags = [:primitives] begin
-    using MultiscaleFilterBanks: add_partials!
+    using MultiscaleFilterBanks: add_partials!, chunked_sum!
     using Random
     rng = Xoshiro(42)
     for n in (7, 5000, 100_000), np in (0, 1, 3), threaded in (false, true)
@@ -95,6 +102,11 @@ end
         @test add_partials!(acc, parts; threaded) ≈ expect
         @test add_partials!(acc2, parts; threaded) ≈ expect
     end
+    # A partial of another size is rejected before any sample is touched.
+    acc = zeros(8)
+    @test_throws "a partial of size (4,) does not match acc of size (8,)" add_partials!(acc, [ones(8), ones(4)])
+    @test acc == zeros(8)
+    @test_throws DimensionMismatch chunked_sum!((a, r, _) -> nothing, zeros(8), [zeros(4)], 2; threaded = true)
 end
 
 @testitem "with_fftw_threads scopes the FFTW count" tags = [:primitives] begin

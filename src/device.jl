@@ -27,6 +27,14 @@ false
 is_device_array(x::AbstractArray) = storage_array(x) isa AbstractGPUArray
 
 """
+    is_device_array(A::Type{<:AbstractArray}) -> Bool
+
+Whether arrays of type `A` are device arrays: `A <: AbstractGPUArray`.  A
+wrapper type is not unwrapped; pass an instance to follow the parent chain.
+"""
+is_device_array(::Type{A}) where {A <: AbstractArray} = A <: AbstractGPUArray
+
+"""
     storage_type(x::AbstractArray) -> Type
 
 The array type of the [`storage_array`](@ref) of `x` without its parameters

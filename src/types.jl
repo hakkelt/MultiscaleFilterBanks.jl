@@ -84,7 +84,7 @@ not indexed from 1, throw an `ArgumentError`.
 Give odd, symmetric filters, so that the pyramid does not shift the image.  By
 the convention of [`CDF97`](@ref), `h` has DC gain 1 (its taps sum to 1) and
 `g` has DC gain 2, which compensates the ×2 upsampling of the decimated
-pyramid; [`nsp_atrous_filters`](@ref) halves `g` for the nonsubsampled one.
+pyramid; `nsp_atrous_filters` halves `g` for the nonsubsampled one.
 
 The pair drives the pyramid stage of the downstream transforms: `h` produces the
 coarse approximation, and `g` predicts the input from it, so that the difference

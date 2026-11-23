@@ -136,8 +136,13 @@ savefig("engine_subbands.png"); nothing # hide
 ![Level-2 subbands of a disk and a line](engine_subbands.png)
 
 Both calls thread over the outputs when Julia has several threads; pass
-`threaded = false` to run serially. An engine holds buffers for one call at a
-time, so tasks that transform concurrently need an engine each.
+`threaded = false` to run serially. The `tasks` keyword of the engine caps the
+number of tasks, and with it the per-task FFT buffers. An engine holds buffers
+for one call at a time, so tasks that transform concurrently need an engine
+each. A transform's own loops over independent work can use
+[`foreach_chunk`](@ref) with `threaded = loop_threaded(threaded)`
+([`loop_threaded`](@ref)), read once per call, so that a caller's
+NestedThreading.jl thread budget is respected.
 
 ## Complex data
 
@@ -199,7 +204,43 @@ mask_bank_forward!(c, img, engine)
 maximum(abs, mask_bank_inverse!(similar(img), c, engine) - img)
 ```
 
+## Masks that do not sum to one
+
+Synthesis inverts analysis when the products of the analysis and synthesis
+masks sum to one at every frequency. When they do not, pass `post`: a mask
+that multiplies the synthesis sum before the inverse FFT. With the analysis
+masks `Aₖ` also used for synthesis, `post = 1 / Σₖ Aₖ²` gives the canonical
+dual frame.
+
+This engine has no pyramid and no lowpass: each output is one directional
+mask, the square root of a wedge, so the squared masks sum to `Σₖ wedgeₖ`
+instead of one. A mask can be any of several kinds, mixed within one engine: a
+dense array with the axes of the spectrum buffer, a [`SparseMask`](@ref) that
+stores only its support (here the first wedge, which covers half the grid), a
+[`ProductMask`](@ref) of separable factors, or [`IdentityMask`](@ref).
+
+```@example engine
+using MultiscaleFilterBanks: SparseMask
+
+soft = [sqrt.(d) for d in directions]
+support = findall(!iszero, vec(soft[1]))
+masks = Any[SparseMask(size(X), support, vec(soft[1])[support]); soft[2:end]]
+post = 1 ./ sum(directions)
+
+flat_items = [MaskItem((1, k), 0, 1, k) for k in 1:K]
+flat = MaskBankEngine([MaskBank(masks)], flat_items, X; pfwd = plan_rfft(x), pinv = plan_irfft(X, n), post)
+c = zero_bands()
+mask_bank_forward!(c, img, flat)
+maximum(abs, mask_bank_inverse!(similar(img), c, flat) - img)
+```
+
+Without a pyramid, the second field of a [`MaskItem`](@ref) can name a group
+instead: the `groups` keyword then takes one synthesis mask per group, which
+the engine applies once to the group's summed outputs. Another mask kind needs
+methods for [`mask_apply!`](@ref), [`mask_accumulate!`](@ref) and, as
+`post`, [`mask_scale!`](@ref).
+
 ## Another filter pair
 
-Any [`FilterPair`](@ref) can replace `CDF97` in `nsp_responses`; see
-[Work with filter pairs](@ref howto-filters).
+Any [`FilterPair`](@ref) can replace `CDF97` in `nsp_responses`, for
+example the linear spline pair `FilterPair([1, 2, 1] ./ 4, [1, 2, 1] ./ 2)`.

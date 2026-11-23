@@ -81,6 +81,8 @@ of `1:n` in parallel when `threaded` and `nt > 1`, otherwise `f(1:n, 1)` once.  
 buffers by the chunk number `t`, never by thread id: they then need no locks and
 the tasks may migrate.  An exception thrown by `f` is rethrown after all chunks
 finish.  Call it with `threaded = loop_threaded(...)` (see [`loop_threaded`](@ref)).
+It may be called from a task of a caller's own threaded loop.  FFT plans run in
+`f` must be single-threaded ([`with_fftw_threads`](@ref)).
 Polyester's workers may go on spinning on Julia's threads after it returns, which
 delays a garbage collection; a threaded call that ends with this loop should end
 with `NestedThreading.quiesce_foreign_pools()`, as the engine's calls do.

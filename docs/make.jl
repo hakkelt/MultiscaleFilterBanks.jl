@@ -23,9 +23,6 @@ makedocs(;
         "Home" => "index.md",
         "How-to guides" => [
             "Build a transform on the engine" => "howto_engine.md",
-            "Choose and write mask kinds" => "howto_masks.md",
-            "Work with filter pairs" => "howto_filters.md",
-            "Thread a transform" => "howto_threading.md",
             "Run on a GPU" => "howto_gpu.md",
         ],
         "Explanation" => [

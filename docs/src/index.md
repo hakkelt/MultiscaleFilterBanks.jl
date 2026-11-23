@@ -56,9 +56,6 @@ julia> length(h), sum(g) ≈ 1                 # one zero between taps; g has un
 ## Contents
 
 - How-to guides: [build a transform on the engine](@ref howto-engine),
-  [choose and write mask kinds](@ref howto-masks),
-  [work with filter pairs](@ref howto-filters),
-  [thread a transform](@ref howto-threading),
   [run on a GPU](@ref howto-gpu).
 - Explanation: [filter pairs and pyramids](@ref theory),
   [how the engine computes](@ref engine-explained).

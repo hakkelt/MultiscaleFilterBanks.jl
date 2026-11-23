@@ -20,6 +20,15 @@ in precision `Tf` (default `eltype(fp)`): `fp.h` and `fp.g` upsampled by `2^(lev
 The pyramid does not decimate, so the gain of 2 that compensates the ×2
 upsampling of the decimated Laplacian pyramid must go.  Apply the pair along
 every axis.  `level` must be at least 1.
+
+```jldoctest
+julia> using MultiscaleFilterBanks: nsp_atrous_filters, CDF97
+
+julia> h, g = nsp_atrous_filters(Float32, CDF97, 3);   # 3 zeros between taps
+
+julia> eltype(h), length(h), sum(g) ≈ 1
+(Float32, 33, true)
+```
 """
 function nsp_atrous_filters(::Type{Tf}, fp::FilterPair, level::Integer) where {Tf}
     level = Int(level)
@@ -74,6 +83,15 @@ D-dimensional grid the bandpass of level j is `Π_d a_d[j] · (1 − Π_d gh_d[j
 the lowpass `Π_d a_d[J + 1]`, and their synthesis masks `Π_d s_d[j]`; with them
 `Σⱼ synthesis · analysis = 1` telescopes.  Each mask is a broadcast of per-axis
 vectors, never stored at full size.
+
+```jldoctest
+julia> using MultiscaleFilterBanks: nsp_responses, CDF97
+
+julia> a, gh, s = nsp_responses(CDF97, 2, 8);
+
+julia> length(a), length(gh), length(s), length(a[1])
+(3, 2, 3, 8)
+```
 """
 function nsp_responses(fp::FilterPair, J::Integer, n::Integer; bins = 1:n)
     J, n = Int(J), Int(n)

@@ -18,6 +18,16 @@ data_eltype(::Type{T}) where {T <: Number} = float(T)
 
 The real filter precision for data of element type `Td`: `real(float(Td))`
 (`ComplexF32` → `Float32`).  See [`data_eltype`](@ref).
+
+```jldoctest
+julia> using MultiscaleFilterBanks: data_eltype, filter_eltype
+
+julia> Td = data_eltype(rand(ComplexF32, 4, 4))
+ComplexF32 (alias for Complex{Float32})
+
+julia> filter_eltype(Td)
+Float32
+```
 """
 filter_eltype(::Type{Td}) where {Td <: Number} = real(float(Td))
 
@@ -71,6 +81,11 @@ element type, by default `float` of the promoted element types of `h` and `g`;
 the fields `h` and `g` are [`ReadOnlyTaps`](@ref).  Empty filters, and filters
 not indexed from 1, throw an `ArgumentError`.
 
+Give odd, symmetric filters, so that the pyramid does not shift the image.  By
+the convention of [`CDF97`](@ref), `h` has DC gain 1 (its taps sum to 1) and
+`g` has DC gain 2, which compensates the ×2 upsampling of the decimated
+pyramid; [`nsp_atrous_filters`](@ref) halves `g` for the nonsubsampled one.
+
 The pair drives the pyramid stage of the downstream transforms: `h` produces the
 coarse approximation, and `g` predicts the input from it, so that the difference
 is a bandpass (the Laplacian pyramid of Burt and Adelson [1]).  Adding the
@@ -83,10 +98,10 @@ form is the pyramid of the nonsubsampled contourlet transform [3].
 ```jldoctest
 julia> using MultiscaleFilterBanks: FilterPair
 
-julia> fp = FilterPair([0.5, 1.0, 0.5], [0.25, 0.5, 0.25]);
+julia> spline = FilterPair([1, 2, 1] ./ 4, [1, 2, 1] ./ 2);   # linear spline pair
 
-julia> eltype(fp)
-Float64
+julia> sum(spline.h), sum(spline.g), eltype(spline)
+(1.0, 2.0, Float64)
 ```
 
 The pair copies the filters into [`ReadOnlyTaps`](@ref) vectors: it cannot be

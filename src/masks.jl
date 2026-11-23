@@ -84,7 +84,10 @@ mask `M` and arrays `Z`, `X` of the grid's size; zero off the support of a
 [`SparseMask`](@ref).  `Z` and `X` may not be the same array.  Allocates
 nothing on a device.  A mask kind of a downstream package adds methods for
 this, [`mask_accumulate!`](@ref) and, to be a synthesis post-factor,
-[`mask_scale!`](@ref).
+[`mask_scale!`](@ref), each with and without `s`; a [`MaskBankEngine`](@ref)
+reaches a mask through these alone.  The engine checks that dense, sparse and
+product masks fit its grid but cannot check a kind it does not know, whose
+methods must handle arrays of the grid's size.
 """
 function mask_apply! end
 

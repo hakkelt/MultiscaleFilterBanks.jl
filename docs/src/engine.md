@@ -79,4 +79,4 @@ inverse FFT. The synthesis costs one FFT and one masked product per output
 split between threads. On a device, outputs can be processed in chunks, each
 with one batched FFT ([Run on a GPU](@ref howto-gpu)). Masks stored as
 [`SparseMask`](@ref) or [`ProductMask`](@ref) keep memory low for band-limited
-or separable masks ([Choose and write mask kinds](@ref howto-masks)).
+or separable masks.

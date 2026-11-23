@@ -58,8 +58,8 @@ length(h)                             # 17: the 9 taps of CDF97.h with zeros bet
 ```
 
 The [documentation](https://hakkelt.github.io/MultiscaleFilterBanks.jl/stable/)
-has how-to guides (building a transform on the engine, mask kinds, threading,
-GPUs), explanations of the pyramid and the engine, and the API reference.
+has how-to guides (building a transform on the engine, running it on a GPU),
+explanations of the pyramid and the engine, and the API reference.
 
 ## License
 

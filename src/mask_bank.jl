@@ -251,6 +251,7 @@ struct MaskBankEngine{C <: AbstractArray, GA, GS, KA, KS, B, N, P, Q, R, S <: Re
     sbufs::SBT                  # one-channel engines with such groups: per task an array like the plan's input; else empty
     tuning::TU                  # (planner, forward_planner, output) of the chunked paths, or `nothing`
     batch::BT                   # `_MaskBankBatch`: the analysis in chunks, or `nothing`
+    schunks::Vector{UnitRange{Int}}  # when every group is summed in space: the synthesis' chunks of items, each in one group; else empty
 end
 
 # Constant propagation of `split_complex` (and of the keywords' types) makes the
@@ -319,8 +320,33 @@ Base.@constprop :aggressive function MaskBankEngine(
         C[similar(X) for _ in 1:nt], gbufs, partials,
         pfwd, pinv, something(pbwd, pinv), s, Ref(s), fold, post, rbufs,
         X2, rbufs2, C[similar(X) for _ in 2:(both ? nt : 1)], groups2,
-        space, [similar(X, _input_eltype(pfwd, X), size(pfwd)) for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch
+        space, [similar(X, _input_eltype(pfwd, X), size(pfwd)) for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch,
+        spaced && all(space) ? _synthesis_chunks(items, nt) : UnitRange{Int}[]
     )
+end
+
+# The synthesis' chunks of items when every group is summed in space: the runs of
+# items of one group, the longest split in two until there is one per task.  A
+# chunk sums its outputs in space and pays one FFT and one group mask, so a chunk
+# that crossed a group boundary would pay them once per group it touches.  Where
+# outputs take an FFT each, chunks of equal length balance the tasks better.
+function _synthesis_chunks(items::Vector{<:MaskItem}, nt::Int)
+    chunks = UnitRange{Int}[]
+    for n in eachindex(items)
+        if n == firstindex(items) || items[n].pyramid != items[n - 1].pyramid
+            push!(chunks, n:n)
+        else
+            chunks[end] = first(chunks[end]):n
+        end
+    end
+    while length(chunks) < nt
+        i = argmax(map(length, chunks))
+        r = chunks[i]
+        length(r) < 2 && break
+        h = first(r) + length(r) ÷ 2
+        splice!(chunks, i, [first(r):(h - 1), h:last(r)])
+    end
+    return chunks
 end
 
 # The items are in ascending order of pyramid mask (group), and those exist, as do their banks
@@ -619,8 +645,8 @@ function _mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, thread
         if e.batch !== nothing && e.batch.smasks !== nothing
             _mask_bank_inverse_batched!(acc, coeffs, e, e.batch, c)
         else
-            chunked_sum!(acc, e.partials, length(e.items); threaded) do a, range, t
-                _mask_bank_inverse_items!(a, coeffs, e, range, t, c)
+            _synthesis_sum!(acc, e, threaded) do a, r, t
+                _mask_bank_inverse_items!(a, coeffs, e, r, t, c)
             end
         end
         if e.coarse_syn !== nothing
@@ -769,6 +795,27 @@ function mask_bank_stream_inverse!(source, x::AbstractArray, e::MaskBankEngine)
     return mask_bank_inverse!(x, _Source(source), e; threaded = false)
 end
 
+# Whether the synthesis splits `e.schunks` between tasks: when every group is
+# summed in space and the call is threaded.  Otherwise it splits the items into
+# runs of equal length, so that a serial call sums each group once, in the order
+# of the streaming synthesis.  The number of units split.
+_split_synthesis(e::MaskBankEngine, threaded::Bool) = threaded && !isempty(e.schunks)
+_n_synthesis_chunks(e::MaskBankEngine, threaded::Bool) = _split_synthesis(e, threaded) ? length(e.schunks) : length(e.items)
+
+# acc += the synthesis sum: `f(a, r, t)` adds the outputs `e.items[r]` of each
+# synthesis chunk into task t's accumulator `a` (`chunked_sum!`), on at most one
+# task per chunk.
+function _synthesis_sum!(f::F, acc, e::MaskBankEngine, threaded::Bool) where {F}
+    _split_synthesis(e, threaded) || return chunked_sum!(f, acc, e.partials, length(e.items); threaded)
+    n = length(e.schunks)
+    partials = view(e.partials, 1:(min(length(e.partials) + 1, n) - 1))
+    return chunked_sum!(acc, partials, n; threaded) do a, range, t
+        for k in range
+            f(a, e.schunks[k], t)
+        end
+    end
+end
+
 # The items of `range` cut where their pyramid mask (group) changes.
 function _group_runs(e::MaskBankEngine, range::UnitRange{Int})
     return Iterators.map(Iterators.filter(n -> n == first(range) || e.items[n].pyramid != e.items[n - 1].pyramid, range)) do n
@@ -876,24 +923,30 @@ end
 # both channels into the two accumulators (e.X, e.X2), so each output is read
 # once; then both channels' inverse FFTs and one pass that writes x.
 function _mask_bank_inverse_both!(x, coeffs, e::MaskBankEngine, threaded::Bool)
-    n = length(e.items)
-    nt = length(e.partials) + 1
+    n = _n_synthesis_chunks(e, threaded)
+    nt = min(length(e.partials) + 1, n)
     fill!(e.X, zero(eltype(e.X)))
     fill!(e.X2, zero(eltype(e.X2)))
     foreach_chunk(n, nt; threaded) do range, t
-        _inverse_both_items!(coeffs, e, range, t)
+        a1 = t == 1 ? e.X : fill!(e.partials[t - 1], zero(eltype(e.X)))
+        a2 = t == 1 ? e.X2 : fill!(e.partials2[t - 1], zero(eltype(e.X)))
+        if _split_synthesis(e, threaded)
+            for k in range
+                _inverse_both_items!(a1, a2, coeffs, e, e.schunks[k], t)
+            end
+        else
+            _inverse_both_items!(a1, a2, coeffs, e, range, t)
+        end
     end
     if threaded && nt > 1
-        add_partials!(e.X, e.partials; tasks = nt)
-        add_partials!(e.X2, e.partials2; tasks = nt)
+        add_partials!(e.X, view(e.partials, 1:(nt - 1)); tasks = nt)
+        add_partials!(e.X2, view(e.partials2, 1:(nt - 1)); tasks = nt)
     end
     return _finish_both!(x, coeffs, e)
 end
 
-# Both channels of the outputs `e.items[range]` into task t's accumulators.
-function _inverse_both_items!(coeffs, e::MaskBankEngine, range, t::Int)
-    a1 = t == 1 ? e.X : fill!(e.partials[t - 1], zero(eltype(e.X)))
-    a2 = t == 1 ? e.X2 : fill!(e.partials2[t - 1], zero(eltype(e.X)))
+# Both channels of the outputs `e.items[range]` into task t's accumulators a1, a2.
+function _inverse_both_items!(a1, a2, coeffs, e::MaskBankEngine, range, t::Int)
     F, R1, R2 = e.buffers[t], e.rbufs[t], e.rbufs2[t]
     if e.pyramid_syn === nothing
         _accumulate_both!(a1, a2, coeffs, e, range, F, R1, R2, _sum_scale(e))
@@ -1406,7 +1459,7 @@ _chunked_synthesis(::Nothing) = false
 _with_batch(e::MaskBankEngine, bt) = MaskBankEngine(
     e.pyramid_ana, e.pyramid_syn, e.coarse_ana, e.coarse_syn, e.banks, e.items, e.X, e.buffers, e.groups,
     e.partials, e.pfwd, e.pinv, e.pbwd, e.scale, e.sbox, e.fold, e.post, e.rbufs, e.X2, e.rbufs2,
-    e.partials2, e.groups2, e.space, e.sbufs, e.tuning, bt
+    e.partials2, e.groups2, e.space, e.sbufs, e.tuning, bt, e.schunks
 )
 
 # The shortest of a few forward-and-inverse rounds, in seconds, after a warm-up.

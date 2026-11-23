@@ -15,15 +15,17 @@ MultiscaleFilterBanks.jl   ← this package
         └── Shearlets.jl     (2-D and 3-D shearlets)
 ```
 
-The downstream packages depend on this one; none depends on another. Nothing
+The downstream packages depend on this one; none depends on another. Each also
+implements the transform interface of MultiscaleTransformsBase.jl; this package
+does not depend on it. Nothing
 here may be dimension-specific — if a change only makes sense for matrices or only
 for volumes, it belongs downstream.
 
 ## Commit Rules
 
 - **Commit Message Formatting**: "Conventional Commits" — `type(scope): subject`,
-  then a blank line and a detailed description. Always append a co-author line
-  referencing yourself.
+  then a blank line and a detailed description. End with an
+  `Assisted-by: <agent name and version> <email>` trailer, not `Co-Authored-By:`.
 - **Committing Changes**: ONLY commit code upon explicit instruction from the user.
 
 ## Invariants
@@ -88,7 +90,10 @@ for volumes, it belongs downstream.
 
 - All tests are self-contained `@testitem` blocks (TestItemRunner): each block
   imports everything it needs except `MultiscaleFilterBanks` and `Test`.
-- Tags: `:filters`, `:primitives`, `:pyramid`, `:quality`, `:docs`.
+- Tags: `:filters`, `:primitives`, `:pyramid`, `:quality`, `:jet`, `:docs`, `:gpu`.
+- The downstream packages import internals by name (their
+  `using MultiscaleFilterBanks:` block). After changing an internal or the
+  engine, run their test suites against this checkout.
 - Run: `julia --project=test test/runtests.jl`, optionally with a comma-separated
   tag/name filter (`julia --project=test test/runtests.jl :filters`).
 - Docs: `julia --project=docs docs/make.jl` builds the manual and runs its doctests.

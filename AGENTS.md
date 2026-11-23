@@ -91,3 +91,4 @@ for volumes, it belongs downstream.
 - Tags: `:filters`, `:primitives`, `:pyramid`, `:quality`, `:docs`.
 - Run: `julia --project=test test/runtests.jl`, optionally with a comma-separated
   tag/name filter (`julia --project=test test/runtests.jl :filters`).
+- Docs: `julia --project=docs docs/make.jl` builds the manual and runs its doctests.

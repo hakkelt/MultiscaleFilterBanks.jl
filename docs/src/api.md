@@ -2,10 +2,9 @@
 CurrentModule = MultiscaleFilterBanks
 ```
 
-# API Reference
+# [API reference](@id api)
 
-MultiscaleFilterBanks exports nothing; every name below is `public`. Load the ones
-you need explicitly, e.g. `using MultiscaleFilterBanks: CDF97, upsample_filter`.
+Every name below is `public` but not exported; import it by name, as in `using MultiscaleFilterBanks: CDF97`.
 
 ```@docs
 MultiscaleFilterBanks
@@ -29,10 +28,6 @@ centered_dtft
 ```
 
 ## Mask-bank engine
-
-The engine behind the nonsubsampled transforms of the downstream packages: a
-nonsubsampled pyramid followed by nonsubsampled directional banks, run as
-pointwise products on the DFT grid in any dimension.
 
 ```@docs
 MaskBankEngine

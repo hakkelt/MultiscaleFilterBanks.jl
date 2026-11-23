@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="330" viewBox="0 0 760 330" font-family="Helvetica, Arial, sans-serif" font-size="13">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333"/>
+    </marker>
+    <style>
+      .box { fill: #eef3fb; stroke: #3a5f9f; stroke-width: 1.2; }
+      .fft { fill: #f6efe2; stroke: #9a6b1f; stroke-width: 1.2; }
+      .ln { stroke: #333; stroke-width: 1.2; fill: none; }
+      .lbl { text-anchor: middle; dominant-baseline: central; }
+      .out { dominant-baseline: central; }
+      .sub { baseline-shift: sub; font-size: 9px; }
+      .note { font-size: 12px; fill: #444; }
+    </style>
+  </defs>
+  <rect width="760" height="330" fill="white"/>
+
+  <!-- input and FFT -->
+  <text x="22" y="160" class="lbl">x</text>
+  <line x1="32" y1="160" x2="68" y2="160" class="ln" marker-end="url(#arr)"/>
+  <rect x="70" y="145" width="60" height="30" rx="4" class="fft"/>
+  <text x="100" y="160" class="lbl">FFT</text>
+  <line x1="130" y1="160" x2="160" y2="160" class="ln"/>
+  <text x="168" y="148" class="lbl">X̂</text>
+
+  <!-- trunk -->
+  <line x1="160" y1="65" x2="160" y2="275" class="ln"/>
+  <line x1="160" y1="65" x2="218" y2="65" class="ln" marker-end="url(#arr)"/>
+  <line x1="160" y1="185" x2="218" y2="185" class="ln" marker-end="url(#arr)"/>
+  <line x1="160" y1="275" x2="218" y2="275" class="ln" marker-end="url(#arr)"/>
+
+  <!-- pyramid masks -->
+  <rect x="220" y="50" width="90" height="30" rx="4" class="box"/>
+  <text x="265" y="65" class="lbl">× P<tspan class="sub">1</tspan></text>
+  <text x="265" y="128" class="lbl">⋮</text>
+  <rect x="220" y="170" width="90" height="30" rx="4" class="box"/>
+  <text x="265" y="185" class="lbl">× P<tspan class="sub">J</tspan></text>
+  <rect x="220" y="260" width="90" height="30" rx="4" class="box"/>
+  <text x="265" y="275" class="lbl">× L</text>
+
+  <!-- fan to bank masks, level 1 -->
+  <line x1="310" y1="65" x2="335" y2="65" class="ln"/>
+  <line x1="335" y1="40" x2="335" y2="90" class="ln"/>
+  <line x1="335" y1="40" x2="368" y2="40" class="ln" marker-end="url(#arr)"/>
+  <line x1="335" y1="90" x2="368" y2="90" class="ln" marker-end="url(#arr)"/>
+  <rect x="370" y="27" width="80" height="26" rx="4" class="box"/>
+  <text x="410" y="40" class="lbl">× D<tspan class="sub">1</tspan></text>
+  <text x="410" y="67" class="lbl">⋮</text>
+  <rect x="370" y="77" width="80" height="26" rx="4" class="box"/>
+  <text x="410" y="90" class="lbl">× D<tspan class="sub">K</tspan></text>
+
+  <!-- fan to bank masks, level J -->
+  <line x1="310" y1="185" x2="335" y2="185" class="ln"/>
+  <line x1="335" y1="160" x2="335" y2="210" class="ln"/>
+  <line x1="335" y1="160" x2="368" y2="160" class="ln" marker-end="url(#arr)"/>
+  <line x1="335" y1="210" x2="368" y2="210" class="ln" marker-end="url(#arr)"/>
+  <rect x="370" y="147" width="80" height="26" rx="4" class="box"/>
+  <text x="410" y="160" class="lbl">× D<tspan class="sub">1</tspan></text>
+  <text x="410" y="187" class="lbl">⋮</text>
+  <rect x="370" y="197" width="80" height="26" rx="4" class="box"/>
+  <text x="410" y="210" class="lbl">× D<tspan class="sub">K</tspan></text>
+
+  <!-- inverse FFTs -->
+  <g>
+    <line x1="450" y1="40" x2="488" y2="40" class="ln" marker-end="url(#arr)"/>
+    <rect x="490" y="27" width="70" height="26" rx="4" class="fft"/><text x="525" y="40" class="lbl">IFFT</text>
+    <line x1="560" y1="40" x2="588" y2="40" class="ln" marker-end="url(#arr)"/>
+    <text x="594" y="40" class="out">subband (1, 1)</text>
+
+    <line x1="450" y1="90" x2="488" y2="90" class="ln" marker-end="url(#arr)"/>
+    <rect x="490" y="77" width="70" height="26" rx="4" class="fft"/><text x="525" y="90" class="lbl">IFFT</text>
+    <line x1="560" y1="90" x2="588" y2="90" class="ln" marker-end="url(#arr)"/>
+    <text x="594" y="90" class="out">subband (1, K)</text>
+
+    <line x1="450" y1="160" x2="488" y2="160" class="ln" marker-end="url(#arr)"/>
+    <rect x="490" y="147" width="70" height="26" rx="4" class="fft"/><text x="525" y="160" class="lbl">IFFT</text>
+    <line x1="560" y1="160" x2="588" y2="160" class="ln" marker-end="url(#arr)"/>
+    <text x="594" y="160" class="out">subband (J, 1)</text>
+
+    <line x1="450" y1="210" x2="488" y2="210" class="ln" marker-end="url(#arr)"/>
+    <rect x="490" y="197" width="70" height="26" rx="4" class="fft"/><text x="525" y="210" class="lbl">IFFT</text>
+    <line x1="560" y1="210" x2="588" y2="210" class="ln" marker-end="url(#arr)"/>
+    <text x="594" y="210" class="out">subband (J, K)</text>
+
+    <line x1="310" y1="275" x2="488" y2="275" class="ln" marker-end="url(#arr)"/>
+    <rect x="490" y="262" width="70" height="26" rx="4" class="fft"/><text x="525" y="275" class="lbl">IFFT</text>
+    <line x1="560" y1="275" x2="588" y2="275" class="ln" marker-end="url(#arr)"/>
+    <text x="594" y="275" class="out">lowpass</text>
+  </g>
+
+  <text x="20" y="314" class="note">Synthesis: FFT of each output, × its synthesis masks, sum, inverse FFT. P: pyramid, D: directional bank, L: lowpass masks.</text>
+</svg>

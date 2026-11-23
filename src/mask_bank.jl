@@ -264,32 +264,14 @@ Base.@constprop :aggressive function MaskBankEngine(
         output::Union{AbstractArray, Nothing} = nothing, chunk_samples::Integer = DEFAULT_CHUNK_SAMPLES,
         tasks::Union{Integer, Nothing} = nothing
     ) where {C <: AbstractArray, N}
-    tasks === nothing || tasks >= 1 || throw(ArgumentError("tasks must be ≥ 1, got $(tasks)"))
-    pyramid === nothing || groups === nothing ||
-        throw(ArgumentError("give `pyramid` or `groups`, not both: the pyramid's synthesis masks are the groups' masks"))
+    _check_engine_options(X, tasks, pyramid, groups, post, pbwd, scale, planner, output)
     pyramid_ana = pyramid === nothing ? nothing : pyramid.ana
     pyramid_syn = pyramid === nothing ? groups : pyramid.syn
     coarse_ana, coarse_syn = something(lowpass, (nothing, nothing))
     banks = collect(banks)
     items = convert(Vector{MaskItem{N}}, items)
     _check_items(items, pyramid_ana, pyramid_syn, banks)
-    masks = Any[]
-    pyramid_ana === nothing || append!(masks, pyramid_ana)
-    pyramid_syn === nothing || append!(masks, pyramid_syn)
-    coarse_ana === nothing || push!(masks, coarse_ana, coarse_syn)
-    for bank in banks
-        append!(masks, bank.ana)
-        append!(masks, bank.syn)
-    end
-    for M in masks
-        _fits_grid(M, X) || throw(DimensionMismatch("a mask does not fit the grid of size $(size(X)): $(summary(M))"))
-    end
-    post === nothing || (_fits_grid(post, X) && applicable(mask_scale!, X, post)) ||
-        throw(ArgumentError("the post-factor must be a mask with a mask_scale! method on the grid of size $(size(X))"))
-    pbwd === nothing && scale != 1 &&
-        throw(ArgumentError("`scale` applies only with `pbwd` (the synthesis' unnormalized inverse FFT); got scale = $(scale) without it"))
-    planner === nothing || (pbwd !== nothing && output !== nothing) ||
-        throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
+    _check_masks_fit(X, pyramid_ana, pyramid_syn, lowpass, banks)
     s = real(eltype(X))(scale)
     fold = pbwd !== nothing && _folds_scale(X, s, post, pyramid_syn, coarse_syn, banks)
     nt = tasks === nothing ? n_tasks(X, length(items)) : min(Int(tasks), n_tasks(X, length(items)))
@@ -305,15 +287,7 @@ Base.@constprop :aggressive function MaskBankEngine(
     space = _space_groups(items, pyramid_syn, banks)
     spaced = space !== nothing && any(space)
     tuning = chunked ? (planner, forward_planner, output) : nothing
-    # Split-complex engines with pyramid analysis masks run the threaded paths
-    # one channel at a time, and channel 2's buffers serve only the streaming
-    # paths, which run on task 1: with two tasks or more they are task 2's
-    # partial sum, group buffer and real array, idle meanwhile.
-    idle = !both && nt >= 2
-    X2 = both ? similar(X) : split_complex ? (idle ? partials[1] : similar(X)) : nothing
-    rbufs2 = both ? [rbuf() for _ in 1:nt] : split_complex ? [idle ? rbufs[2] : rbuf()] : nothing
-    groups2 = both ? C[similar(X) for _ in 1:(pyramid_syn !== nothing ? nt : 0)] :
-        split_complex ? C[idle ? gbufs[2] : similar(X)] : C[]
+    X2, rbufs2, groups2 = _split_buffers(X, partials, gbufs, rbufs, rbuf, nt, split_complex, both, pyramid_syn !== nothing)
     batch = chunked ? _mask_bank_batch(banks, pyramid_ana, items, X, gbufs[1], output, planner, forward_planner, Int(chunk_samples); split = split_complex, X2) : nothing
     return MaskBankEngine(
         pyramid_ana, pyramid_syn, coarse_ana, coarse_syn, banks, items, X,
@@ -323,6 +297,55 @@ Base.@constprop :aggressive function MaskBankEngine(
         space, [similar(X, _input_eltype(pfwd, X), size(pfwd)) for _ in 1:(spaced && !split_complex ? nt : 0)], tuning, batch,
         spaced && all(space) ? _synthesis_chunks(items, nt) : UnitRange{Int}[]
     )
+end
+
+function _check_engine_options(X, tasks, pyramid, groups, post, pbwd, scale, planner, output)
+    tasks === nothing || tasks >= 1 || throw(ArgumentError("tasks must be ≥ 1, got $(tasks)"))
+    pyramid === nothing || groups === nothing ||
+        throw(ArgumentError("give `pyramid` or `groups`, not both: the pyramid's synthesis masks are the groups' masks"))
+    post === nothing || (_fits_grid(post, X) && applicable(mask_scale!, X, post)) ||
+        throw(ArgumentError("the post-factor must be a mask with a mask_scale! method on the grid of size $(size(X))"))
+    pbwd === nothing && scale != 1 &&
+        throw(ArgumentError("`scale` applies only with `pbwd` (the synthesis' unnormalized inverse FFT); got scale = $(scale) without it"))
+    planner === nothing || (pbwd !== nothing && output !== nothing) ||
+        throw(ArgumentError("an engine with a planner needs `pbwd` and `output`"))
+    return nothing
+end
+
+# Every mask of the engine (pyramid, lowpass, banks) fits the grid of `X`.
+function _check_masks_fit(X, pyramid_ana, pyramid_syn, lowpass, banks::Vector)
+    masks = Any[]
+    pyramid_ana === nothing || append!(masks, pyramid_ana)
+    pyramid_syn === nothing || append!(masks, pyramid_syn)
+    lowpass === nothing || push!(masks, lowpass...)
+    for bank in banks
+        append!(masks, bank.ana)
+        append!(masks, bank.syn)
+    end
+    for M in masks
+        _fits_grid(M, X) || throw(DimensionMismatch("a mask does not fit the grid of size $(size(X)): $(summary(M))"))
+    end
+    return nothing
+end
+
+# Channel 2's buffers of a split-complex engine `(X2, rbufs2, groups2)`:
+# `(nothing, nothing, C[])` for one channel.  `both`: the engine has no pyramid
+# analysis masks and runs both channels at once, with a full set per task.
+# Otherwise the threaded paths run one channel at a time, and channel 2's
+# buffers serve only the streaming paths, which run on task 1: with two tasks or
+# more they are task 2's partial sum, group buffer and real array, idle
+# meanwhile.
+Base.@constprop :aggressive function _split_buffers(
+        X::C, partials::Vector{C}, gbufs::Vector{C}, rbufs, rbuf::F, nt::Int, split_complex::Bool, both::Bool, grouped::Bool
+    ) where {C, F}
+    if both
+        return similar(X), [rbuf() for _ in 1:nt], C[similar(X) for _ in 1:(grouped ? nt : 0)]
+    elseif split_complex
+        idle = nt >= 2
+        return idle ? partials[1] : similar(X), [idle ? rbufs[2] : rbuf()], C[idle ? gbufs[2] : similar(X)]
+    else
+        return nothing, nothing, C[]
+    end
 end
 
 # The synthesis' chunks of items when every group is summed in space: the runs of
@@ -1068,32 +1091,9 @@ function _mask_bank_batch(
     all(P -> P isa AbstractArray, something(pyramid_ana, ())) || return nothing
     synthesis = forward_planner !== nothing
     stacks, where = _stack_masks(banks, synthesis, X)
-    # Chunks: the outputs of one pyramid mask whose masks are of one kind (dense,
-    # sparse, other), cut where the next dense mask is not the next column of the
-    # same stack, then into near-equal pieces of at most kmax.
-    kinds(it) = (_chunk_kind(_ana_mask(banks, it)), synthesis ? _chunk_kind(_syn_mask(banks, it)) : :none)
-    place(m) = get(where, m, (0, 0))
-    runs = Tuple{UnitRange{Int}, Tuple{Int, Int}, Tuple{Int, Int}}[]    # (items, (stack, first column) of ana, of syn)
-    for (n, it) in enumerate(items)
-        a = place(_ana_mask(banks, it))
-        s = synthesis ? place(_syn_mask(banks, it)) : (0, 0)
-        if !isempty(runs)
-            r, ra, rs = runs[end]
-            next(p, q) = p[1] == q[1] && (p[1] == 0 || p[2] + length(r) == q[2])
-            prev = items[last(r)]
-            # A flat analysis need not cut at groups; the chunked synthesis does.
-            same = prev.pyramid == it.pyramid || (pyramid_ana === nothing && !synthesis)
-            if same && kinds(prev) == kinds(it) && next(ra, a) && next(rs, s)
-                runs[end] = (first(r):n, ra, rs)
-                continue
-            end
-        end
-        push!(runs, (n:n, a, s))
-    end
-    pieces = Tuple{UnitRange{Int}, Tuple{Int, UnitRange{Int}}, Tuple{Int, UnitRange{Int}}}[]
-    for (r, (ak, a0), (sk, s0)) in runs, sub in even_chunks(length(r), kmax)
-        push!(pieces, (r[sub], (ak, (a0 - 1) .+ sub), (sk, (s0 - 1) .+ sub)))
-    end
+    # Chunks: the runs of outputs whose masks are applied together, cut into
+    # near-equal pieces of at most kmax.
+    pieces = _chunk_pieces(_chunk_runs(banks, items, where, synthesis, pyramid_ana === nothing && !synthesis), kmax)
     lens = sort!(unique!([length(p[1]) for p in pieces]); rev = true)
     k = first(lens)
     B = fill!(similar(X, (size(X)..., k)), zero(eltype(X)))
@@ -1103,18 +1103,15 @@ function _mask_bank_batch(
     Rl = [leading_slices(R, l) for l in lens]
     plans = [planner(b, r) for (b, r) in zip(Bl, Rl)]
     any(isnothing, plans) && return nothing
-    fplans = synthesis ? [forward_planner(r, b) for (b, r) in zip(Bl, Rl)] : nothing
-    if fplans !== nothing && any(isnothing, fplans)
-        fplans = nothing
-        synthesis = false
-    end
+    fplans = synthesis ? _forward_plans(forward_planner, Bl, Rl) : nothing
+    synthesis = fplans !== nothing
     adopt && _adopt_masks!(banks, stacks, where)
     Bm = reshape(B, L, k)
     group(r) = items[first(r)].pyramid
     # Without pyramid analysis masks every chunk reads the spectrum itself; a
     # chunk of other than dense analysis masks reads the group buffer.
     fused(r) = pyramid_ana === nothing ||
-        (kinds(items[first(r)])[1] === :dense && count(p -> group(p[1]) == group(r), pieces) <= 2)
+        (_chunk_kind(_ana_mask(banks, items[first(r)])) === :dense && count(p -> group(p[1]) == group(r), pieces) <= 2)
     chunk_masks(r, (sk, cols), masks) = _chunk_masks(masks, r, sk == 0 ? nothing : view(stacks[sk], :, cols), L, X)
     return _MaskBankBatch(
         stacks, [_MaskChunk(r, findfirst(==(length(r)), lens), fused(r)) for (r, _, _) in pieces],
@@ -1126,6 +1123,56 @@ function _mask_bank_batch(
         vec(Y), vec(X),
         pyramid_ana === nothing ? nothing : [vec(P) for P in pyramid_ana]
     )
+end
+
+# The runs of consecutive items `(items, (stack, first column) of the analysis
+# masks, of the synthesis masks)`, a stack of 0 for masks not stacked: the
+# outputs of one pyramid mask (of any, with `flat`) whose masks are of one kind
+# (dense, sparse, other), cut where the next dense mask is not the next column
+# of the same stack.
+function _chunk_runs(banks::Vector, items::Vector{<:MaskItem}, where::IdDict, synthesis::Bool, flat::Bool)
+    place(m) = get(where, m, (0, 0))
+    runs = Tuple{UnitRange{Int}, Tuple{Int, Int}, Tuple{Int, Int}}[]
+    for (n, it) in enumerate(items)
+        a = place(_ana_mask(banks, it))
+        s = synthesis ? place(_syn_mask(banks, it)) : (0, 0)
+        if !isempty(runs) && _extends_run(banks, items, runs[end], it, (a, s), synthesis, flat)
+            r, ra, rs = runs[end]
+            runs[end] = (first(r):n, ra, rs)
+        else
+            push!(runs, (n:n, a, s))
+        end
+    end
+    return runs
+end
+
+# Whether the item `it`, with its masks at the places `(a, s)`, continues the run.
+function _extends_run(banks::Vector, items::Vector{<:MaskItem}, (r, ra, rs), it::MaskItem, (a, s), synthesis::Bool, flat::Bool)
+    prev = items[last(r)]
+    # A flat analysis need not cut at groups; the chunked synthesis does.
+    prev.pyramid == it.pyramid || flat || return false
+    _item_kinds(banks, prev, synthesis) == _item_kinds(banks, it, synthesis) || return false
+    next(p, q) = p[1] == q[1] && (p[1] == 0 || p[2] + length(r) == q[2])
+    return next(ra, a) && next(rs, s)
+end
+
+_item_kinds(banks::Vector, it::MaskItem, synthesis::Bool) =
+    (_chunk_kind(_ana_mask(banks, it)), synthesis ? _chunk_kind(_syn_mask(banks, it)) : :none)
+
+# The runs cut into near-equal pieces of at most `kmax` items, each with its
+# columns of the stacks.
+function _chunk_pieces(runs::Vector, kmax::Int)
+    pieces = Tuple{UnitRange{Int}, Tuple{Int, UnitRange{Int}}, Tuple{Int, UnitRange{Int}}}[]
+    for (r, (ak, a0), (sk, s0)) in runs, sub in even_chunks(length(r), kmax)
+        push!(pieces, (r[sub], (ak, (a0 - 1) .+ sub), (sk, (s0 - 1) .+ sub)))
+    end
+    return pieces
+end
+
+# The forward plans of the chunk lengths, or `nothing` if the planner has none.
+function _forward_plans(forward_planner, Bl::Vector, Rl::Vector)
+    fplans = [forward_planner(r, b) for (b, r) in zip(Bl, Rl)]
+    return any(isnothing, fplans) ? nothing : fplans
 end
 
 _ana_mask(banks::Vector, it::MaskItem) = banks[it.bank].ana[it.channel]

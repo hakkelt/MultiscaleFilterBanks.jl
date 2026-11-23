@@ -81,6 +81,9 @@ of `1:n` in parallel when `threaded` and `nt > 1`, otherwise `f(1:n, 1)` once.  
 buffers by the chunk number `t`, never by thread id: they then need no locks and
 the tasks may migrate.  An exception thrown by `f` is rethrown after all chunks
 finish.  Call it with `threaded = loop_threaded(...)` (see [`loop_threaded`](@ref)).
+Polyester's workers may go on spinning on Julia's threads after it returns, which
+delays a garbage collection; a threaded call that ends with this loop should end
+with `NestedThreading.quiesce_foreign_pools()`, as the engine's calls do.
 """
 function foreach_chunk end
 
@@ -157,6 +160,13 @@ function _guarded_chunk(f::F, failed::Ref{Any}, n::Int, nt::Int, t::Int) where {
 end
 
 const _CHUNK_ERROR_LOCK = ReentrantLock()
+
+# Polyester's workers spin on Julia's threads for milliseconds after a `@batch`
+# loop ends, and a garbage collection cannot start until every thread reaches a
+# safepoint, which a spinning worker never does.  A threaded transform parks them
+# once, at its end: the loops inside one call still find the workers awake, and a
+# collection triggered by the caller's next allocation does not wait.
+_park_workers(threaded::Bool) = (threaded && NestedThreading.quiesce_foreign_pools(); nothing)
 
 """
     chunked_sum!(f, acc, partials, n::Integer; threaded::Bool = true) -> acc

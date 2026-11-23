@@ -466,6 +466,12 @@ Allocates nothing.
 function mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine; threaded::Bool = true)
     _on_grid(e, x)
     threaded = loop_threaded(threaded)
+    _mask_bank_forward!(coeffs, x, e, threaded)
+    _park_workers(threaded)
+    return coeffs
+end
+
+function _mask_bank_forward!(coeffs, x::AbstractArray, e::MaskBankEngine, threaded::Bool)
     e.batch === nothing || e.batch.X2 === nothing || return _mask_bank_forward_split!(coeffs, x, e, e.batch)
     _flat_split(e) && return _mask_bank_forward_both!(coeffs, x, e, threaded)
     for c in 1:_n_channels(e)
@@ -600,6 +606,12 @@ Allocates nothing.
 function mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine; threaded::Bool = true)
     _on_grid(e, x)
     threaded = loop_threaded(threaded)
+    _mask_bank_inverse!(x, coeffs, e, threaded)
+    _park_workers(threaded)
+    return x
+end
+
+function _mask_bank_inverse!(x::AbstractArray, coeffs, e::MaskBankEngine, threaded::Bool)
     _flat_split(e) && !_chunked_synthesis(e.batch) && return _mask_bank_inverse_both!(x, coeffs, e, threaded)
     acc = e.X
     for c in 1:_n_channels(e)

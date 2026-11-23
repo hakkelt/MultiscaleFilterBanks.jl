@@ -16,7 +16,7 @@ MultiscaleFilterBanks.jl   ← this package
 ```
 
 The downstream packages depend on this one; none depends on another. Each also
-implements the transform interface of MultiscaleTransformsBase.jl; this package
+implements the transform interface of AbstractMultiscaleTransforms.jl; this package
 does not depend on it. Nothing
 here may be dimension-specific — if a change only makes sense for matrices or only
 for volumes, it belongs downstream.

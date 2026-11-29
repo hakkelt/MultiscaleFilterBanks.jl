@@ -9,15 +9,6 @@
 [![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
 [![Runic](https://img.shields.io/badge/code%20style-runic-blue.svg)](https://github.com/fredrikekre/Runic.jl)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
-[![CI](https://github.com/hakkelt/Shearlets.jl/actions/workflows/CI.yml/badge.svg?branch=master)](https://github.com/hakkelt/Shearlets.jl/actions/workflows/CI.yml)
-[![Lint](https://github.com/hakkelt/Shearlets.jl/actions/workflows/lint.yml/badge.svg?branch=master)](https://github.com/hakkelt/Shearlets.jl/actions/workflows/lint.yml)
-[![Documentation (stable)](https://img.shields.io/badge/docs-stable-blue.svg)](https://hakkelt.github.io/Shearlets.jl/stable/)
-[![Documentation (dev)](https://img.shields.io/badge/docs-dev-blue.svg)](https://hakkelt.github.io/Shearlets.jl/dev/)
-[![Coverage](https://codecov.io/gh/hakkelt/Shearlets.jl/branch/master/graph/badge.svg)](https://codecov.io/gh/hakkelt/Shearlets.jl)
-[![Aqua QA](https://raw.githubusercontent.com/JuliaTesting/Aqua.jl/master/badge.svg)](https://github.com/JuliaTesting/Aqua.jl)
-[![JET](https://img.shields.io/badge/%F0%9F%9B%A9%EF%B8%8F_tested_with-JET.jl-233f9a)](https://github.com/aviatesk/JET.jl)
-[![Runic](https://img.shields.io/badge/code%20style-runic-blue.svg)](https://github.com/fredrikekre/Runic.jl)
-[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
 The shared core of a family of multiscale, multidirectional transforms for
 images and volumes: [Contourlets.jl](https://github.com/hakkelt/Contourlets.jl)
@@ -34,16 +25,11 @@ it: Contourlets.jl and Shearlets.jl re-export its filter types.
 
 ## Installation
 
-MultiscaleFilterBanks.jl is not registered. Clone it and develop it into your
-environment:
-
-```bash
-git clone https://github.com/hakkelt/MultiscaleFilterBanks.jl MultiscaleFilterBanks
-```
+MultiscaleFilterBanks.jl is registered in the General registry:
 
 ```julia
 using Pkg
-Pkg.develop(path = "MultiscaleFilterBanks")
+Pkg.add("MultiscaleFilterBanks")
 ```
 
 ## Example

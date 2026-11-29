@@ -25,16 +25,11 @@ This package is for authors of such transforms. It provides:
 
 ## Installation
 
-MultiscaleFilterBanks.jl is not registered. Clone it and develop it into your
-environment:
-
-```bash
-git clone https://github.com/hakkelt/MultiscaleFilterBanks.jl MultiscaleFilterBanks
-```
+MultiscaleFilterBanks.jl is registered in the General registry:
 
 ```julia
 using Pkg
-Pkg.develop(path = "MultiscaleFilterBanks")
+Pkg.add("MultiscaleFilterBanks")
 ```
 
 ## Example
